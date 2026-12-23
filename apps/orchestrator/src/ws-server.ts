@@ -13,8 +13,10 @@ import {
 import type { Pipeline, PipelineEvents } from './pipeline.js';
 import type { FridayStateMachine } from './state-machine.js';
 import type { UIEventMap } from '@friday/tools';
+import { createStatsSampler } from './system-stats.js';
 
 const log = getLogger('orchestrator:ws');
+const STATS_INTERVAL_MS = 2000;
 
 export interface WSServerOptions {
   host: string;
@@ -23,6 +25,8 @@ export interface WSServerOptions {
   pipeline: Pipeline;
   pipelineBus: EventBus<PipelineEvents>;
   uiBus: EventBus<UIEventMap>;
+  /** Shown in the renderer's link panel. */
+  llm: { provider: string; model: string };
 }
 
 /**
@@ -34,6 +38,7 @@ export class WSServer {
   private wss: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
   private subs: Array<{ unsubscribe(): void }> = [];
+  private statsTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly opts: WSServerOptions) {}
 
@@ -60,9 +65,16 @@ export class WSServer {
     });
 
     this.wireEvents();
+
+    const sample = createStatsSampler();
+    this.statsTimer = setInterval(() => {
+      if (this.clients.size > 0) this.broadcast({ type: 'server.system', ...sample() });
+    }, STATS_INTERVAL_MS);
   }
 
   async stop(): Promise<void> {
+    if (this.statsTimer) clearInterval(this.statsTimer);
+    this.statsTimer = null;
     for (const s of this.subs) s.unsubscribe();
     this.subs = [];
     for (const ws of this.clients) {
@@ -152,6 +164,7 @@ export class WSServer {
       type: 'server.hello',
       sessionId: this.opts.state.sessionId,
       serverTime: Date.now(),
+      llm: this.opts.llm,
     };
     ws.send(encodeEvent(hello));
     // immediately push current state so the renderer can hydrate.
@@ -199,7 +212,6 @@ export class WSServer {
       case 'client.audio.frame': {
         const frame = base64ToInt16(msg.pcmBase64);
         this.opts.pipeline.pushAudio(frame);
-        this.opts.state.setAudioLevel(msg.level);
         break;
       }
       case 'client.audio.end':
@@ -210,11 +222,11 @@ export class WSServer {
         break;
       case 'client.text': {
         // Manual text input (no audio path).
-        log.info({ text: msg.text }, 'client.text received');
+        log.info({ chars: msg.text.length }, 'client.text received');
         if (this.opts.pipeline.currentTurn) {
           await this.opts.pipeline.interrupt('manual');
         }
-        await this.opts.pipeline.beginTurn();
+        await this.opts.pipeline.beginTurn({ audio: false });
         // Inject the text directly into the pipeline's active turn so the
         // endpoint check sees it (state.appendFinalTranscript alone doesn't
         // populate the pipeline's per-turn finalText).
@@ -227,6 +239,7 @@ export class WSServer {
         break;
       case 'client.reset':
         await this.opts.pipeline.interrupt('manual');
+        this.opts.pipeline.clearHistory();
         this.opts.state.reset();
         break;
     }

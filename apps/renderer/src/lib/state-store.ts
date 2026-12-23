@@ -12,87 +12,151 @@ export interface UICard {
   createdAt: number;
 }
 
+export interface Message {
+  id: string;
+  turnId: string;
+  role: 'user' | 'friday';
+  text: string;
+  at: number;
+}
+
+export interface SystemSample {
+  cpu: number;
+  memUsed: number;
+  memTotal: number;
+  uptimeSec: number;
+}
+
+export interface Settings {
+  voice: boolean;
+  sounds: boolean;
+  conversation: boolean;
+}
+
+/** What the interface shows; derived from the phase, the link and the voice. */
+export type Mode = 'offline' | 'idle' | 'listening' | 'thinking' | 'working' | 'speaking' | 'error';
+
+const SETTINGS_KEY = 'friday.settings';
+const CPU_HISTORY = 40;
+const MAX_MESSAGES = 200;
+
+function loadSettings(): Settings {
+  const defaults: Settings = { voice: true, sounds: true, conversation: true };
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
+  } catch {
+    return defaults;
+  }
+}
+
 export interface FridayUIState {
   connected: boolean;
   phase: FridayPhase;
+  /** True while Friday's voice is audible, which outlasts the server's turn. */
+  speaking: boolean;
   partial: string;
-  finalTurns: { turnId: string; text: string }[];
-  assistantStreaming: string;
-  assistantTurns: { turnId: string; text: string }[];
+  /** When the current voice turn began. */
+  listeningSince: number;
+  messages: Message[];
   tools: ToolCallSummary[];
-  micLevel: number;
-  ttsLevel: number;
-  scenePreset: 'calm' | 'alert' | 'focused' | 'celebrate';
   cards: UICard[];
+  scenePreset: 'calm' | 'alert' | 'focused' | 'celebrate';
   lastError: string | null;
-  // mutators
-  setConnected: (v: boolean) => void;
-  setPhase: (p: FridayPhase) => void;
-  setPartial: (t: string) => void;
-  pushFinal: (turnId: string, text: string) => void;
-  appendAssistantDelta: (turnId: string, t: string) => void;
-  completeAssistant: (turnId: string, t: string) => void;
+  hint: string | null;
+  llm: { provider: string; model: string } | null;
+  system: SystemSample | null;
+  cpuHistory: number[];
+  firstWordMs: number | null;
+  roundTripMs: number | null;
+  settings: Settings;
+  paletteOpen: boolean;
+
+  patch: (p: Partial<FridayUIState>) => void;
+  /** Add to this turn's message for `role`, creating it if needed. */
+  appendMessage: (turnId: string, role: Message['role'], text: string, separator?: string) => void;
   upsertTool: (t: ToolCallSummary) => void;
-  setMicLevel: (l: number) => void;
-  setTtsLevel: (l: number) => void;
-  setScene: (p: 'calm' | 'alert' | 'focused' | 'celebrate') => void;
+  pushSystem: (s: SystemSample) => void;
   pushCard: (c: UICard) => void;
   clearCards: (id?: string) => void;
-  setError: (m: string | null) => void;
+  toggle: (key: keyof Settings) => void;
   reset: () => void;
 }
 
 export const useFridayStore = create<FridayUIState>((set) => ({
   connected: false,
   phase: 'idle',
+  speaking: false,
   partial: '',
-  finalTurns: [],
-  assistantStreaming: '',
-  assistantTurns: [],
+  listeningSince: 0,
+  messages: [],
   tools: [],
-  micLevel: 0,
-  ttsLevel: 0,
-  scenePreset: 'calm',
   cards: [],
+  scenePreset: 'calm',
   lastError: null,
-  setConnected: (v) => set({ connected: v }),
-  setPhase: (p) => set({ phase: p }),
-  setPartial: (t) => set({ partial: t }),
-  pushFinal: (turnId, text) =>
-    set((s) => ({
-      finalTurns: [...s.finalTurns.slice(-50), { turnId, text }],
-      partial: '',
-    })),
-  appendAssistantDelta: (_turnId, t) =>
-    set((s) => ({ assistantStreaming: s.assistantStreaming + t })),
-  completeAssistant: (turnId, text) =>
-    set((s) => ({
-      assistantStreaming: '',
-      assistantTurns: [...s.assistantTurns.slice(-50), { turnId, text }],
-    })),
+  hint: null,
+  llm: null,
+  system: null,
+  cpuHistory: [],
+  firstWordMs: null,
+  roundTripMs: null,
+  settings: loadSettings(),
+  paletteOpen: false,
+
+  patch: (p) => set(p),
+  appendMessage: (turnId, role, text, separator = '') =>
+    set((s) => {
+      const idx = s.messages.findIndex((m) => m.turnId === turnId && m.role === role);
+      if (idx < 0) {
+        const message = { id: `${turnId}:${role}`, turnId, role, text, at: Date.now() };
+        return { messages: [...s.messages, message].slice(-MAX_MESSAGES) };
+      }
+      const messages = [...s.messages];
+      const current = messages[idx];
+      messages[idx] = { ...current, text: current.text + separator + text };
+      return { messages };
+    }),
   upsertTool: (t) =>
     set((s) => {
       const idx = s.tools.findIndex((x) => x.id === t.id);
-      const next = [...s.tools];
-      if (idx >= 0) next[idx] = t;
-      else next.push(t);
-      return { tools: next.slice(-20) };
+      const tools = [...s.tools];
+      if (idx >= 0) tools[idx] = { ...tools[idx], ...t };
+      else tools.push(t);
+      return { tools: tools.slice(-20) };
     }),
-  setMicLevel: (l) => set({ micLevel: l }),
-  setTtsLevel: (l) => set({ ttsLevel: l }),
-  setScene: (p) => set({ scenePreset: p }),
+  pushSystem: (system) =>
+    set((s) => ({ system, cpuHistory: [...s.cpuHistory, system.cpu].slice(-CPU_HISTORY) })),
   pushCard: (c) => set((s) => ({ cards: [...s.cards.slice(-8), c] })),
-  clearCards: (id) =>
-    set((s) => ({ cards: id ? s.cards.filter((c) => c.id !== id) : [] })),
-  setError: (m) => set({ lastError: m }),
-  reset: () =>
-    set({
-      partial: '',
-      finalTurns: [],
-      assistantStreaming: '',
-      assistantTurns: [],
-      tools: [],
-      cards: [],
-      lastError: null,
+  clearCards: (id) => set((s) => ({ cards: id ? s.cards.filter((c) => c.id !== id) : [] })),
+  toggle: (key) =>
+    set((s) => {
+      const settings = { ...s.settings, [key]: !s.settings[key] };
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      } catch {}
+      return { settings };
     }),
+  reset: () =>
+    set({ partial: '', messages: [], tools: [], cards: [], lastError: null, hint: null }),
 }));
+
+type ModeInputs = Pick<FridayUIState, 'connected' | 'phase' | 'speaking' | 'lastError'>;
+
+export function deriveMode(s: ModeInputs): Mode {
+  if (!s.connected) return 'offline';
+  switch (s.phase) {
+    case 'listening':
+    case 'transcribing':
+      return 'listening';
+    case 'thinking':
+      return s.speaking ? 'speaking' : 'thinking';
+    case 'tool_calling':
+      return 'working';
+    case 'speaking':
+      return 'speaking';
+    default:
+      if (s.speaking) return 'speaking';
+      return s.lastError ? 'error' : 'idle';
+  }
+}
+
+export const useMode = (): Mode => useFridayStore(deriveMode);

@@ -6,14 +6,25 @@ import {
   base64ToInt16,
   int16ToBase64,
   rmsLevel,
+  type VADConfig,
 } from '@friday/audio/browser';
 import type { WSClient } from './ws-client';
 import { useFridayStore } from './state-store';
+import { clearMic, pushMicFrame, signals } from './signals';
+
+/**
+ * Browser speech is not covered by the mic's echo cancellation, so talking over
+ * Friday has to be clearly louder than Friday's own voice from the speakers.
+ */
+const BARGE_IN: VADConfig = { speechThreshold: 0.06, triggerFrames: 8, silenceFrames: 25 };
 
 export interface AudioBridgeOptions {
   accessKey: string;
   keyword?: string;
   ws: WSClient;
+  /** A turn is starting, from the wake word or a button. */
+  onWake?: () => void;
+  onMicError?: (err: Error) => void;
 }
 
 /**
@@ -29,9 +40,11 @@ export class AudioBridge {
   private wake: WakeWord | null = null;
   private mic: Microphone | null = null;
   private playback: PCMPlayback | null = null;
-  private vad = new EnergyVAD();
+  private vad = new EnergyVAD(BARGE_IN);
   private capturing = false;
   private seq = 0;
+  /** True from wake until the server is listening; see `notifyPhase`. */
+  private awaitingTurn = false;
 
   constructor(private readonly opts: AudioBridgeOptions) {
     if (opts.accessKey && opts.accessKey.trim().length > 0) {
@@ -61,7 +74,7 @@ export class AudioBridge {
     }
     this.playback = new PCMPlayback({
       sampleRate: 24000,
-      onLevel: (level) => useFridayStore.getState().setTtsLevel(level),
+      onLevel: (level) => (signals.playbackLevel = level),
     });
     await this.playback.start();
   }
@@ -86,9 +99,21 @@ export class AudioBridge {
 
   /** Hard interrupt — used when the user clicks "stop" or speaks over Friday. */
   async interrupt(reason: 'user_voice' | 'manual' | 'wake') {
+    this.awaitingTurn = false;
     this.opts.ws.send({ type: 'client.interrupt', reason });
     this.playback?.interrupt();
     await this.stopCapture();
+  }
+
+  /** Finish the utterance now; the server answers what it has heard. */
+  async finish() {
+    this.awaitingTurn = false;
+    await this.stopCapture();
+  }
+
+  /** Drop any audio still queued for playback. */
+  silence() {
+    this.playback?.interrupt();
   }
 
   handlePCMFrameFromServer(b64: string) {
@@ -104,6 +129,8 @@ export class AudioBridge {
   // ------------------------------------------------------------------
 
   private async handleWake(keyword: string) {
+    this.opts.onWake?.();
+    this.awaitingTurn = true;
     // Tell server we woke; server begins a turn.
     this.opts.ws.send({ type: 'client.wake', confidence: 1.0, keyword });
     // If the assistant was speaking, interrupt locally too.
@@ -117,29 +144,38 @@ export class AudioBridge {
     this.seq = 0;
     this.vad.reset();
 
-    this.mic = new Microphone({
+    const mic = new Microphone({
       targetSampleRate: 16000,
       frameSamples: 320,
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       onFrame: (frame) => this.handleMicFrame(frame),
-      onError: (err) => console.error('[audio:mic]', err),
+      onError: (err) => this.opts.onMicError?.(err),
     });
+    this.mic = mic;
     try {
-      await this.mic.start();
+      await mic.start();
+      // Stopped while the browser was still opening the microphone: release it,
+      // or it would stay on with nothing left to turn it off.
+      if (this.mic !== mic) {
+        await mic.stop();
+        return;
+      }
       this.opts.ws.send({ type: 'client.audio.start', sampleRate: 16000, channels: 1 });
     } catch (err) {
+      if (this.mic !== mic) return;
       console.error('[audio:mic] start failed', err);
       this.capturing = false;
       this.mic = null;
+      this.opts.onMicError?.(err as Error);
     }
   }
 
   private handleMicFrame(frame: Int16Array) {
     if (!this.capturing) return;
     const level = rmsLevel(frame);
-    useFridayStore.getState().setMicLevel(level);
+    pushMicFrame(frame, level);
 
     const { phase } = useFridayStore.getState();
     // Barge-in detection: if assistant is speaking and we detect speech, interrupt.
@@ -163,12 +199,15 @@ export class AudioBridge {
 
   private async stopCapture() {
     if (!this.capturing) return;
+    // Settle everything before waiting, so a new turn can start meanwhile.
     this.capturing = false;
-    try {
-      await this.mic?.stop();
-    } catch {}
+    const mic = this.mic;
     this.mic = null;
+    clearMic();
     this.opts.ws.send({ type: 'client.audio.end' });
+    try {
+      await mic?.stop();
+    } catch {}
   }
 
   /**
@@ -177,7 +216,10 @@ export class AudioBridge {
    * through thinking so barge-in still works during the assistant's silence.
    */
   notifyPhase(phase: string) {
-    if (phase === 'idle' || phase === 'error') {
+    if (phase === 'listening' || phase === 'error') this.awaitingTurn = false;
+    // Starting a turn makes the server report `idle` once more before it starts
+    // listening. Stopping the mic on that would end the turn we just asked for.
+    if ((phase === 'idle' && !this.awaitingTurn) || phase === 'error') {
       void this.stopCapture();
     }
     if (phase === 'speaking') {

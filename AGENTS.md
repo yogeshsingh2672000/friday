@@ -90,6 +90,10 @@ on `Pipeline` and call it.
 ### Single client
 - The WS server hosts **one active client at a time** (the renderer). Don't add multi-client logic without rethinking state ownership.
 
+### Renderer display mode
+- The server goes `idle` when the text is done, while browser speech is still playing. UI code must use `useMode()` / `deriveMode()` from `state-store.ts`, not `phase`, to know what Friday is doing.
+- Conversation text lives in memory only. `localStorage` holds the voice/sound/panel switches and nothing else.
+
 ### Browser TTS vs server TTS are mutually exclusive
 - In `controller.ts`, when `ttsMode === 'browser'`, `server.tts.frame` events are **ignored**. Don't change one branch without the other or you'll get duplicated audio.
 
@@ -118,19 +122,32 @@ on `Pipeline` and call it.
 2. Update `turbo.json`'s `globalEnv` array — otherwise turbo's cache invalidation will miss it.
 3. If renderer-side, add a `VITE_` var to `apps/renderer/.env.example` instead, and read with `import.meta.env.VITE_*`.
 
+### LLM providers
+- `pnpm dev` runs [`scripts/start.mjs`](scripts/start.mjs), which asks for a provider and passes it on as `FRIDAY_LLM_PROVIDER` (`claude-subscription` | `anthropic` | `openai` | `bedrock`). Skip the question with `pnpm dev --llm=<id>`.
+- Every provider implements `LLMProvider` in [`packages/llm/src/provider.ts`](packages/llm/src/provider.ts); [`create-provider.ts`](packages/llm/src/create-provider.ts) picks one. Nothing outside `packages/llm` should import a vendor SDK client.
+- `claude-subscription` ([`claude-cli-client.ts`](packages/llm/src/claude-cli-client.ts)) runs the user's unmodified `claude -p` with their own login. Friday's tools reach it through a loopback MCP server ([`tool-mcp-server.ts`](packages/llm/src/tool-mcp-server.ts)).
+  - Keep `--no-session-persistence`: it is what keeps Friday's chats out of Claude Code history.
+  - Launch the CLI only through [`cli-process.ts`](packages/llm/src/cli-process.ts). `spawn()` of claude.exe blocks its thread for ~5 s on Windows.
+  - The next process starts when a turn begins, so it is usually ready for the next message (startup takes ~5 s).
+  - Keep per-turn data in `context`, not `system`; a changed system prompt discards the pre-started process.
+  - Agent routing is skipped (it would need a second CLI process per turn).
+- Long-term memory still needs AWS credentials (Cohere embeddings) whichever provider is chosen.
+
 ### Change the Claude model
-- Edit `BEDROCK_MODEL_ID` in `.env`. Default is `anthropic.claude-3-sonnet-20240229-v1:0`. All agents use the same model — there is no per-agent model setting (this is intentional; see `pipeline.ts`'s `model = agent.model ?? this.cfg.bedrockModelId` — `agent.model` is never set in current agent specs).
+- `CLAUDE_CLI_MODEL`, `ANTHROPIC_MODEL` and `OPENAI_MODEL` set the model for those providers. For Bedrock:
+- Edit `BEDROCK_MODEL_ID` in `.env`. Default is `anthropic.claude-3-sonnet-20240229-v1:0`. All agents use the same model — there is no per-agent model setting (this is intentional; `agent.model` is never set in current agent specs).
 - Make sure the new model id has access enabled in the AWS Bedrock console for `AWS_REGION`.
 
 ### Re-enable the cinematic Three.js scene
 In [`apps/renderer/src/App.tsx`](apps/renderer/src/App.tsx) change:
 ```ts
-import { SimpleBackdrop as Scene } from './scene/SimpleBackdrop';
+import { Hologram } from './scene/Hologram';
 ```
 to:
 ```ts
 import { Scene } from './scene/Scene';
 ```
+and render `<Scene />` where `<Hologram controller={controller} />` is.
 The Three.js files in [`apps/renderer/src/scene/`](apps/renderer/src/scene) (Core/Particles/Rings/Stars + shaders) are intentionally preserved.
 
 ### Switch to ElevenLabs TTS
@@ -188,7 +205,7 @@ The Three.js files in [`apps/renderer/src/scene/`](apps/renderer/src/scene) (Cor
 
 ```powershell
 pnpm typecheck         # tsc --noEmit across the workspace
-pnpm test              # vitest run (currently 11 tests, all in orchestrator)
+pnpm test              # vitest run (all tests live in orchestrator)
 pnpm build             # full production build, sanity check
 pnpm --filter <pkg> typecheck   # one workspace at a time
 ```
@@ -248,9 +265,11 @@ Critical paths to test manually after any pipeline change:
 - [`apps/renderer/src/lib/controller.ts`](apps/renderer/src/lib/controller.ts) — WS event router, owns audio + browserTts
 - [`apps/renderer/src/lib/state-store.ts`](apps/renderer/src/lib/state-store.ts) — zustand store
 - [`apps/renderer/src/lib/ws-client.ts`](apps/renderer/src/lib/ws-client.ts) — reconnecting client with logging
-- [`apps/renderer/src/scene/SimpleBackdrop.tsx`](apps/renderer/src/scene/SimpleBackdrop.tsx) — current visual; CSS-only
+- [`apps/renderer/src/lib/signals.ts`](apps/renderer/src/lib/signals.ts) — live mic/voice levels; read per frame, never put them in the store (each write would re-render the UI)
+- [`apps/renderer/src/lib/sounds.ts`](apps/renderer/src/lib/sounds.ts) — synthesised sound cues
+- [`apps/renderer/src/scene/hologram-engine.ts`](apps/renderer/src/scene/hologram-engine.ts) — current visual; Canvas 2D, no React. `Hologram.tsx` wraps it as a button
 - [`apps/renderer/src/scene/Scene.tsx`](apps/renderer/src/scene/Scene.tsx) — Three.js alternative; not currently used
-- [`apps/renderer/src/ui/`](apps/renderer/src/ui/) — HUD components (StatusBar, Transcript, ToolFeed, Cards, Controls)
+- [`apps/renderer/src/ui/`](apps/renderer/src/ui/) — HUD components (TopBar, StatusPanels, ActivityPanels, Conversation, Caption, Dock, CommandPalette)
 
 ### Packages
 - [`packages/audio/src/{browser,node}.ts`](packages/audio/src) — entry points; browser-only vs Node-safe split
@@ -289,7 +308,7 @@ mismatch first — that's bitten this project twice already.
 ## What was removed (in case the user asks)
 
 - **Electron desktop wrapper** — used to be at `apps/electron/`. Deleted. The repo is browser-only now. Don't add it back without strong reason; everything works in a normal browser tab.
-- **Three.js as default scene** — moved to opt-in (see "Re-enable cinematic scene" task). The lightweight `SimpleBackdrop` is what ships by default to keep low-end hardware happy.
+- **Three.js as default scene** — moved to opt-in (see "Re-enable cinematic scene" task). The lightweight Canvas 2D `Hologram` is what ships by default to keep low-end hardware happy.
 - **Cinematic Three.js + bloom + chromatic aberration** — was crashing on integrated GPUs and washing the scene to white. The simplified `Scene.tsx` (~25% of original load) is still in the repo if needed.
 - **OpenAI-compatible embeddings + local hash fallback** — replaced with Bedrock Cohere only. The `EMBEDDING_*` env vars are gone.
 - **Multi-tier model selection** (`primaryModel` / `fastModel` / `deepModel`) — collapsed to one `BEDROCK_MODEL_ID` per user request.

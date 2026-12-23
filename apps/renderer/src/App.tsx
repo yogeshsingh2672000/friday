@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-// Lightweight CSS-only presence for low-end hardware. To switch back to the
-// Three.js cinematic scene, change this import to `./scene/Scene` (the
-// component name `Scene` is preserved by the alias below).
-import { SimpleBackdrop as Scene } from './scene/SimpleBackdrop';
-import { StatusBar } from './ui/StatusBar';
-import { Transcript } from './ui/Transcript';
-import { ToolFeed } from './ui/ToolFeed';
-import { Cards } from './ui/Cards';
-import { Controls } from './ui/Controls';
+import '@fontsource-variable/saira/wdth.css';
+import { Hologram } from './scene/Hologram';
+import { TopBar } from './ui/TopBar';
+import { LinkPanel, SystemPanel } from './ui/StatusPanels';
+import { DisplayPanel, ToolsPanel } from './ui/ActivityPanels';
+import { Conversation } from './ui/Conversation';
+import { Caption } from './ui/Caption';
+import { Dock } from './ui/Dock';
+import { CommandPalette } from './ui/CommandPalette';
+import { Icon } from './ui/icons';
 import { Controller } from './lib/controller';
-import { useFridayStore } from './lib/state-store';
+import { useFridayStore, useMode } from './lib/state-store';
 import './ui/styles.css';
 
 /**
@@ -22,8 +23,12 @@ const DEFAULT_WS_URL =
 
 export function App() {
   const [controller, setController] = useState<Controller | null>(null);
-  const [bootError, setBootError] = useState<string | null>(null);
+  const [booting, setBooting] = useState(true);
+  const mode = useMode();
+  const mood = useFridayStore((s) => s.scenePreset);
   const error = useFridayStore((s) => s.lastError);
+  const patch = useFridayStore((s) => s.patch);
+  const showConversation = useFridayStore((s) => s.settings.conversation);
 
   // Bootstrap the WS + audio pipeline. This effect is StrictMode-safe — the
   // cleanup disposes the in-flight Controller so React's intentional double-
@@ -31,7 +36,7 @@ export function App() {
   // its own Controller; only the survivor reaches setController.
   useEffect(() => {
     let cancelled = false;
-    let ctrl: Controller | null = null;
+    let current: Controller | null = null;
 
     (async () => {
       const orchestratorUrl = DEFAULT_WS_URL;
@@ -49,11 +54,12 @@ export function App() {
         '| wake key set:', !!accessKey,
         '| tts mode:', ttsMode,
       );
-      ctrl = new Controller({ orchestratorUrl, accessKey, keyword, ttsMode, ttsVoiceURI });
+      const ctrl = new Controller({ orchestratorUrl, accessKey, keyword, ttsMode, ttsVoiceURI });
+      current = ctrl;
       try {
         await ctrl.start();
       } catch (err) {
-        if (!cancelled) setBootError((err as Error).message);
+        if (!cancelled) patch({ lastError: (err as Error).message });
         await ctrl.stop().catch(() => {});
         return;
       }
@@ -66,46 +72,90 @@ export function App() {
 
     return () => {
       cancelled = true;
-      const dying = ctrl;
-      ctrl = null;
-      void dying?.stop().catch(() => {});
+      void current?.stop().catch(() => {});
     };
   }, []);
 
-  // Keyboard shortcuts.
+  // Panels arrive after the hologram assembles; any input skips the wait.
+  useEffect(() => {
+    const finish = () => setBooting(false);
+    const timer = setTimeout(finish, 1700);
+    window.addEventListener('pointerdown', finish, { once: true });
+    window.addEventListener('keydown', finish, { once: true });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointerdown', finish);
+      window.removeEventListener('keydown', finish);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.mode = mode;
+    document.documentElement.dataset.mood = mood;
+  }, [mode, mood]);
+
   useEffect(() => {
     if (!controller) return;
     const onKey = (e: KeyboardEvent) => {
-      // Avoid hijacking typing inputs.
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      if (e.code === 'Space') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        controller.manualTrigger();
-      } else if (e.code === 'Escape') {
-        e.preventDefault();
+        patch({ paletteOpen: !useFridayStore.getState().paletteOpen });
+        return;
+      }
+      if (useFridayStore.getState().paletteOpen) return;
+      if (e.key === 'Escape') {
         controller.interrupt();
+        return;
+      }
+      const target = e.target as HTMLElement;
+      const typing = target.matches('input, textarea');
+      if (typing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === 'Space') {
+        // A focused control keeps its own Space behaviour for keyboard users.
+        if (target.matches('button:focus-visible')) return;
+        e.preventDefault();
+        if (useFridayStore.getState().phase === 'transcribing') controller.finishTalking();
+        else controller.talk();
+      } else if (e.key === '/') {
+        e.preventDefault();
+        document.getElementById('ask')?.focus();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controller]);
+  }, [controller, patch]);
 
   return (
-    <>
-      <Scene />
-      <div className="hud">
-        <StatusBar />
-        <ToolFeed />
-        <Transcript />
-        <Cards />
-        <Controls controller={controller} />
-      </div>
-      {(bootError || error) && (
-        <div className="error-banner">
-          {bootError ?? error}
+    <div className="hud" data-booting={booting} data-conversation={showConversation}>
+      <TopBar />
+      <aside className="left">
+        <SystemPanel />
+        <LinkPanel />
+        <DisplayPanel />
+      </aside>
+      <main>
+        <Hologram controller={controller} />
+        <Caption />
+      </main>
+      <aside className="right">
+        {showConversation && <Conversation controller={controller} />}
+        <ToolsPanel />
+      </aside>
+      <Dock controller={controller} />
+      {error && (
+        <div className="glass toast" role="alert">
+          <p>{error}</p>
+          <button
+            type="button"
+            className="icon-btn small"
+            aria-label="Dismiss"
+            onClick={() => patch({ lastError: null })}
+          >
+            <Icon name="close" size={16} />
+          </button>
         </div>
       )}
-    </>
+      <CommandPalette controller={controller} />
+    </div>
   );
 }

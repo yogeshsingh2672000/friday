@@ -94,6 +94,14 @@ export class BedrockCohereEmbeddings implements EmbeddingProvider {
   }
 }
 
+/** Stands in when no AWS credentials are set, so the rest of Friday still runs. */
+class DisabledEmbeddings implements EmbeddingProvider {
+  readonly dim = 1024;
+  async embed(): Promise<number[][]> {
+    throw new Error('Long-term memory is off: it needs AWS credentials for Bedrock embeddings.');
+  }
+}
+
 export interface CreateEmbedderOptions {
   region: string;
   accessKeyId: string;
@@ -103,6 +111,10 @@ export interface CreateEmbedderOptions {
 }
 
 export function createEmbeddingProvider(opts: CreateEmbedderOptions): EmbeddingProvider {
+  if (!opts.accessKeyId || !opts.secretAccessKey) {
+    log.warn('no AWS credentials — long-term memory is off');
+    return new DisabledEmbeddings();
+  }
   log.info({ modelId: opts.modelId, region: opts.region }, 'using Bedrock Cohere embeddings');
   return new BedrockCohereEmbeddings(opts);
 }

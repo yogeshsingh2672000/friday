@@ -3,6 +3,16 @@ import { z } from 'zod';
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
 
+  FRIDAY_LLM_PROVIDER: z
+    .enum(['claude-subscription', 'anthropic', 'openai', 'bedrock'])
+    .default('bedrock'),
+  CLAUDE_CLI_PATH: z.string().default(''),
+  CLAUDE_CLI_MODEL: z.string().default('sonnet'),
+  ANTHROPIC_API_KEY: z.string().default(''),
+  ANTHROPIC_MODEL: z.string().default('claude-opus-5-6'),
+  OPENAI_API_KEY: z.string().default(''),
+  OPENAI_MODEL: z.string().default('gpt-5.4-mini'),
+
   // AWS / Bedrock
   AWS_ACCESS_KEY_ID: z.string().default(''),
   AWS_SECRET_ACCESS_KEY: z.string().default(''),

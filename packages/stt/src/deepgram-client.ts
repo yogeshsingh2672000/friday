@@ -162,15 +162,26 @@ export class DeepgramSession {
 
   /**
    * Tell Deepgram we're done sending audio for this utterance and to finalise
-   * any pending interim transcript. The connection remains open.
+   * any pending interim transcript. Resolves once the last transcript has been
+   * delivered (Deepgram then closes the stream), or after `timeoutMs`.
    */
-  finish(): void {
-    if (!this.live || this.closed) return;
-    try {
-      this.live.finish();
-    } catch (err) {
-      log.warn({ err }, 'finish failed');
-    }
+  async finish(timeoutMs = 1000): Promise<void> {
+    const live = this.live;
+    if (!live || this.closed) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      live.once(LiveTranscriptionEvents.Close, done);
+      try {
+        live.finish();
+      } catch (err) {
+        log.warn({ err }, 'finish failed');
+        done();
+      }
+    });
   }
 
   async close(): Promise<void> {

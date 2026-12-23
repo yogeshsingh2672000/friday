@@ -3,6 +3,15 @@
   "globalDependencies": ["**/.env", ".env.example"],
   "globalEnv": [
     "NODE_ENV",
+    "FRIDAY_LLM_PROVIDER",
+    "CLAUDE_CLI_PATH",
+    "CLAUDE_CLI_MODEL",
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_REGION",
@@ -24,6 +33,7 @@
     "ORCHESTRATOR_PORT",
     "LOG_LEVEL"
   ],
+  "globalPassThroughEnv": ["TEMP", "TMP", "SystemRoot"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

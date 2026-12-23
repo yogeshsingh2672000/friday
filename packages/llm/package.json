@@ -15,7 +15,8 @@
     "@friday/shared": "workspace:*",
     "@anthropic-ai/bedrock-sdk": "0.29.1",
     "@anthropic-ai/sdk": "0.60.0",
-    "zod": "3.23.8"
+    "zod": "3.23.8",
+    "openai": "5.23.2"
   },
   "devDependencies": {
     "rimraf": "5.0.9",

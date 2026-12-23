@@ -1,143 +1,91 @@
 import AnthropicBedrock from '@anthropic-ai/bedrock-sdk';
-import type Anthropic from '@anthropic-ai/sdk';
-import { CancellationError, getLogger, type CancellationToken } from '@friday/shared';
-import type { ToolRegistry, AnthropicToolDescriptor, ToolContext } from './tool-registry.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { CancellationError, getLogger } from '@friday/shared';
+import type { ToolContext } from './tool-registry.js';
+import {
+  joinSystem,
+  streamEvents,
+  stringifyToolOutput,
+  type CompleteOptions,
+  type LLMProvider,
+  type StreamEvent,
+  type StreamRunOptions,
+} from './provider.js';
 
-// Types come from the upstream Anthropic SDK — Bedrock SDK only swaps the
-// transport. Request/response shapes are identical.
 type MessageParam = Anthropic.MessageParam;
 type TextBlock = Anthropic.TextBlock;
-type ToolUseBlock = Anthropic.ToolUseBlock;
 type ContentBlock = Anthropic.ContentBlock;
 
 const log = getLogger('llm:claude');
 
-export interface ClaudeClientOptions {
-  region: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
+export type ClaudeClientOptions = {
   defaultModel: string;
   maxTokens?: number;
-}
-
-export interface StreamRunOptions {
-  /** Conversation history (user + assistant turns). System lives separately. */
-  messages: MessageParam[];
-  /** Top-level system prompt. */
-  system?: string;
-  /** Model override for this run. */
-  model?: string;
-  /** Per-run max output tokens. */
-  maxTokens?: number;
-  /** Temperature (0..1). */
-  temperature?: number;
-  /** Tools available to Claude this run. */
-  tools?: AnthropicToolDescriptor[];
-  /** Registry used to dispatch tool_use blocks. Required if `tools` is set. */
-  registry?: ToolRegistry;
-  /** Tool execution context (session/turn IDs, signal). */
-  toolContext?: Omit<ToolContext, 'signal'>;
-  /** Hard cap on tool-use loops to prevent runaway recursion. */
-  maxToolIterations?: number;
-  /** Cancellation token — aborts the in-flight request and stops the loop. */
-  token?: CancellationToken;
-}
-
-export type StreamEvent =
-  | { type: 'text_delta'; text: string }
-  | { type: 'text_done'; text: string }
-  | { type: 'tool_start'; id: string; name: string }
-  | { type: 'tool_input_delta'; id: string; partialJson: string }
-  | { type: 'tool_done'; id: string; name: string; input: unknown }
-  | { type: 'tool_result'; id: string; name: string; ok: boolean; output: unknown; durationMs: number }
-  | { type: 'iteration_end'; stopReason: string | null }
-  | { type: 'message_complete'; finalText: string; usage: { input: number; output: number } }
-  | { type: 'error'; error: Error };
-
-export type StreamListener = (ev: StreamEvent) => void;
+} & (
+  | { transport: 'anthropic'; apiKey: string; baseURL?: string }
+  | {
+      transport: 'bedrock';
+      region: string;
+      accessKeyId: string;
+      secretAccessKey: string;
+      sessionToken?: string;
+    }
+);
 
 /**
- * Streaming Claude client with tool-use loop. On each Claude turn we stream
- * text deltas live. If Claude emits tool_use blocks, we execute them through
- * the registry, append `tool_result` blocks to the conversation, and continue
- * the loop until the model returns end_turn (or we hit `maxToolIterations`).
- *
- * Cancellation: token.cancel() aborts the in-flight stream and breaks the loop.
+ * Claude over the Anthropic API or Bedrock, with a streaming tool-use loop: on
+ * each iteration text deltas are streamed live, tool_use blocks run through the
+ * registry, and the loop continues until the model stops asking for tools.
  */
-export class ClaudeClient {
-  private client: AnthropicBedrock;
-  private readonly defaultModel: string;
+export class ClaudeClient implements LLMProvider {
+  readonly name: string;
+  readonly model: string;
+  readonly supportsRouting = true;
+  private readonly client: Anthropic;
   private readonly defaultMaxTokens: number;
 
   constructor(opts: ClaudeClientOptions) {
-    if (!opts.accessKeyId || !opts.secretAccessKey) {
-      throw new Error('AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are required for Bedrock.');
-    }
-    this.client = new AnthropicBedrock({
-      awsRegion: opts.region,
-      awsAccessKey: opts.accessKeyId,
-      awsSecretKey: opts.secretAccessKey,
-      awsSessionToken: opts.sessionToken,
-    });
-    this.defaultModel = opts.defaultModel;
+    this.name = opts.transport;
+    this.model = opts.defaultModel;
     this.defaultMaxTokens = opts.maxTokens ?? 4096;
+    // The Bedrock client only swaps the transport; its messages API is identical.
+    this.client =
+      opts.transport === 'anthropic'
+        ? new Anthropic({ apiKey: opts.apiKey, authToken: null, baseURL: opts.baseURL })
+        : (new AnthropicBedrock({
+            awsRegion: opts.region,
+            awsAccessKey: opts.accessKeyId,
+            awsSecretKey: opts.secretAccessKey,
+            awsSessionToken: opts.sessionToken,
+          }) as unknown as Anthropic);
   }
 
-  async *run(opts: StreamRunOptions): AsyncGenerator<StreamEvent, void, void> {
-    const queue: StreamEvent[] = [];
-    let waiter: ((ev: StreamEvent | null) => void) | null = null;
-    let done = false;
+  run(opts: StreamRunOptions): AsyncGenerator<StreamEvent, void, void> {
+    return streamEvents((push) => this.runInternal(opts, push));
+  }
 
-    const push = (ev: StreamEvent) => {
-      if (waiter) {
-        const w = waiter;
-        waiter = null;
-        w(ev);
-      } else {
-        queue.push(ev);
-      }
-    };
-    const finish = () => {
-      done = true;
-      if (waiter) {
-        const w = waiter;
-        waiter = null;
-        w(null);
-      }
-    };
-
-    this.runInternal(opts, push)
-      .catch((err) => {
-        if (err instanceof CancellationError) {
-          push({ type: 'error', error: err });
-        } else {
-          const e = err instanceof Error ? err : new Error(String(err));
-          log.error({ err: e }, 'claude run failed');
-          push({ type: 'error', error: e });
-        }
-      })
-      .finally(finish);
-
-    while (true) {
-      if (queue.length > 0) {
-        yield queue.shift()!;
-        continue;
-      }
-      if (done) return;
-      const ev = await new Promise<StreamEvent | null>((resolve) => (waiter = resolve));
-      if (ev) yield ev;
-      else return;
-    }
+  async complete({ system, prompt, maxTokens = 1024, signal }: CompleteOptions): Promise<string> {
+    const resp = await this.client.messages.create(
+      {
+        model: this.model,
+        max_tokens: maxTokens,
+        system,
+        messages: [{ role: 'user', content: prompt }],
+        ...modelParams(this.model),
+      },
+      { signal },
+    );
+    return collectText(resp.content);
   }
 
   private async runInternal(opts: StreamRunOptions, push: (ev: StreamEvent) => void): Promise<void> {
     const {
       messages,
       system,
-      model = this.defaultModel,
+      context,
+      model = this.model,
       maxTokens = this.defaultMaxTokens,
-      temperature = 0.7,
+      temperature,
       tools,
       registry,
       toolContext,
@@ -160,8 +108,8 @@ export class ClaudeClient {
         {
           model,
           max_tokens: maxTokens,
-          temperature,
-          system,
+          ...modelParams(model, temperature),
+          system: joinSystem(system, context),
           messages: conversation,
           tools: tools as any,
         },
@@ -239,6 +187,9 @@ export class ClaudeClient {
       finalText = collectText(finalMessage.content);
 
       push({ type: 'iteration_end', stopReason });
+      if ((stopReason as string) === 'refusal') {
+        throw new Error('Claude declined this request.');
+      }
 
       // No tool calls — done.
       if (stopReason !== 'tool_use' || toolUses.length === 0) break;
@@ -299,13 +250,12 @@ function collectText(blocks: ContentBlock[]): string {
   return out;
 }
 
-function stringifyToolOutput(out: unknown): string {
-  if (typeof out === 'string') return out;
-  try {
-    return JSON.stringify(out, null, 2);
-  } catch {
-    return String(out);
-  }
+/**
+ * Claude 5 models reject sampling parameters and take an effort level instead;
+ * low effort keeps spoken replies fast. Claude 3 models are the reverse.
+ */
+function modelParams(model: string, temperature?: number): Record<string, unknown> {
+  if (/claude-3/.test(model)) return temperature === undefined ? {} : { temperature };
+  if (/claude-(opus|sonnet|haiku|fable)-5/.test(model)) return { output_config: { effort: 'low' } };
+  return {};
 }
-
-export type { MessageParam, ToolUseBlock, ContentBlock, TextBlock };

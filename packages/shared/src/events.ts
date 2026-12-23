@@ -13,7 +13,13 @@ export type ClientToServer =
   | { type: 'client.reset' };
 
 export type ServerToClient =
-  | { type: 'server.hello'; sessionId: string; serverTime: number }
+  | {
+      type: 'server.hello';
+      sessionId: string;
+      serverTime: number;
+      llm: { provider: string; model: string };
+    }
+  | { type: 'server.system'; cpu: number; memUsed: number; memTotal: number; uptimeSec: number }
   | { type: 'server.state'; state: FridayState }
   | { type: 'server.phase'; phase: FridayPhase; turnId: string | null }
   | { type: 'server.transcript'; segment: TranscriptSegment; turnId: string }

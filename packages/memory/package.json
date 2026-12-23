@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "@friday/shared": "workspace:*",
-    "@anthropic-ai/bedrock-sdk": "0.29.1",
     "@aws-sdk/client-bedrock-runtime": "3.654.0",
     "dotenv": "16.4.5",
     "pg": "8.12.0",

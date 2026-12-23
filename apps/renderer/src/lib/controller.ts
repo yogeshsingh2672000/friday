@@ -1,7 +1,10 @@
-import { useFridayStore, type UICard } from './state-store';
+import type { FridayPhase } from '@friday/shared';
+import { deriveMode, useFridayStore } from './state-store';
 import { WSClient } from './ws-client';
 import { AudioBridge } from './audio-bridge';
 import { BrowserTTS } from './browser-tts';
+import { markWord, signals } from './signals';
+import { playCue } from './sounds';
 
 export type TTSMode = 'browser' | 'server';
 
@@ -15,6 +18,8 @@ export interface ControllerOptions {
   ttsVoiceURI?: string;
 }
 
+const store = () => useFridayStore.getState();
+
 /**
  * Top-level controller: opens the WS, dispatches inbound events into the
  * store, drives audio playback (server PCM frames or browser speechSynthesis).
@@ -23,32 +28,41 @@ export interface ControllerOptions {
 export class Controller {
   readonly ws: WSClient;
   readonly audio: AudioBridge;
-  private readonly ttsMode: TTSMode;
   private readonly browserTts: BrowserTTS | null;
-  private ttsLevelTimer: ReturnType<typeof setInterval> | null = null;
+  private phase: FridayPhase = 'idle';
+  private thinkingSince = 0;
+  /** Whether anything was heard in the current voice turn. */
+  private heard = false;
+  private stopRequested = false;
 
   constructor(opts: ControllerOptions) {
-    this.ttsMode = opts.ttsMode ?? 'browser';
+    const ttsMode = opts.ttsMode ?? 'browser';
 
     this.ws = new WSClient({
       url: opts.orchestratorUrl,
       onEvent: (ev) => this.handleEvent(ev),
-      onConnectionChange: (c) => useFridayStore.getState().setConnected(c),
+      onConnectionChange: (connected) => this.handleConnection(connected),
     });
     this.audio = new AudioBridge({
       accessKey: opts.accessKey,
       keyword: opts.keyword,
       ws: this.ws,
+      onWake: () => this.beginListening(),
+      onMicError: (err) => this.handleMicError(err),
     });
 
-    if (this.ttsMode === 'browser' && BrowserTTS.isSupported()) {
+    if (ttsMode === 'browser' && BrowserTTS.isSupported()) {
       this.browserTts = new BrowserTTS({
         voiceURI: opts.ttsVoiceURI,
-        onSpeakingChange: (speaking) => this.setSyntheticTtsLevel(speaking),
+        onWord: markWord,
+        onSpeakingChange: (speaking) => {
+          signals.speaking = speaking;
+          store().patch({ speaking });
+        },
       });
     } else {
       this.browserTts = null;
-      if (this.ttsMode === 'browser') {
+      if (ttsMode === 'browser') {
         console.warn('[controller] browser TTS unsupported; falling back to server frames');
       }
     }
@@ -61,154 +75,200 @@ export class Controller {
 
   async stop() {
     this.browserTts?.cancel();
-    this.stopSyntheticTtsLevel();
     await this.audio.stop();
     this.ws.stop();
   }
 
-  manualTrigger() {
+  /** Start listening. Anything Friday is saying or doing is interrupted. */
+  talk() {
+    if (!store().connected) return;
     void this.audio.manualStart();
   }
 
+  /** The one action that makes sense right now: talk, send what was said, or stop. */
+  primaryAction() {
+    const mode = deriveMode(store());
+    if (mode === 'offline') return;
+    if (mode === 'listening') this.finishTalking();
+    else if (mode === 'idle' || mode === 'error') this.talk();
+    else this.interrupt();
+  }
+
+  /** Send what was said so far without waiting for a pause. */
+  finishTalking() {
+    playCue('sent');
+    void this.audio.finish();
+  }
+
   interrupt() {
+    if (['idle', 'offline', 'error'].includes(deriveMode(store()))) return;
+    this.stopRequested = true;
     this.browserTts?.cancel();
+    playCue('stop');
     void this.audio.interrupt('manual');
   }
 
   reset() {
+    this.stopRequested = true;
     this.browserTts?.cancel();
-    useFridayStore.getState().reset();
     this.ws.send({ type: 'client.reset' });
+    store().reset();
   }
 
-  private setSyntheticTtsLevel(speaking: boolean) {
-    const s = useFridayStore.getState();
-    if (speaking) {
-      // Browser speechSynthesis doesn't expose amplitude, so we drive a
-      // gentle oscillation on the store's ttsLevel so the orb still pulses.
-      if (this.ttsLevelTimer) return;
-      const start = performance.now();
-      this.ttsLevelTimer = setInterval(() => {
-        const t = (performance.now() - start) / 1000;
-        const level = 0.28 + 0.18 * Math.sin(t * 7) + 0.06 * Math.sin(t * 13);
-        useFridayStore.getState().setTtsLevel(Math.max(0.1, Math.min(0.6, level)));
-      }, 40);
-    } else {
-      this.stopSyntheticTtsLevel();
-      s.setTtsLevel(0);
+  sendText(text: string): boolean {
+    if (!text.trim() || !store().connected) return false;
+    this.browserTts?.cancel();
+    store().patch({ lastError: null, hint: null });
+    playCue('sent');
+    this.ws.send({ type: 'client.text', text: text.trim() });
+    return true;
+  }
+
+  toggleVoice() {
+    store().toggle('voice');
+    if (!store().settings.voice) {
+      this.browserTts?.cancel();
+      this.audio.silence();
     }
   }
 
-  private stopSyntheticTtsLevel() {
-    if (this.ttsLevelTimer) {
-      clearInterval(this.ttsLevelTimer);
-      this.ttsLevelTimer = null;
-    }
+  private beginListening() {
+    this.browserTts?.cancel();
+    this.heard = false;
+    this.stopRequested = false;
+    store().patch({ lastError: null, hint: null, partial: '', listeningSince: Date.now() });
+    playCue('wake');
   }
 
-  sendText(text: string) {
-    if (!text.trim()) return;
-    this.ws.send({ type: 'client.text', text });
+  private handleConnection(connected: boolean) {
+    store().patch(connected ? { connected } : { connected, phase: 'idle', partial: '' });
+    if (!connected) this.phase = 'idle';
+  }
+
+  private handleMicError(err: Error) {
+    const denied = err.name === 'NotAllowedError';
+    const missing = err.name === 'NotFoundError';
+    this.stopRequested = true;
+    void this.audio.interrupt('manual');
+    this.fail(
+      denied
+        ? 'Microphone access is blocked. Allow it from the icon in the address bar, or type instead.'
+        : missing
+          ? 'No microphone was found. Connect one, or type instead.'
+          : `The microphone could not start: ${err.message}`,
+    );
+  }
+
+  private fail(message: string) {
+    store().patch({ lastError: message });
+    playCue('error');
+  }
+
+  private setPhase(phase: FridayPhase) {
+    const previous = this.phase;
+    this.audio.notifyPhase(phase);
+    if (phase === previous) return;
+    this.phase = phase;
+    store().patch({ phase });
+
+    if (phase === 'thinking' && previous === 'transcribing') this.thinkingSince = performance.now();
+    if (phase === 'interrupted' || phase === 'error') this.browserTts?.cancel();
+    if (phase === 'idle') {
+      const wasListening = previous === 'listening' || previous === 'transcribing';
+      const hint =
+        wasListening && !this.heard && !this.stopRequested
+          ? "I didn't catch anything. Try again a little closer to the microphone."
+          : null;
+      store().patch({ partial: '', hint });
+      this.stopRequested = false;
+    }
   }
 
   private handleEvent(ev: any) {
-    const s = useFridayStore.getState();
+    const s = store();
     switch (ev.type) {
       case 'server.hello':
-        // session established
+        s.patch({ llm: ev.llm });
+        break;
+      case 'server.system':
+        s.pushSystem({
+          cpu: ev.cpu,
+          memUsed: ev.memUsed,
+          memTotal: ev.memTotal,
+          uptimeSec: ev.uptimeSec,
+        });
         break;
       case 'server.state':
-        s.setPhase(ev.state.phase);
-        if (ev.state.lastError) s.setError(ev.state.lastError);
-        this.audio.notifyPhase(ev.state.phase);
+        this.setPhase(ev.state.phase);
         break;
       case 'server.phase':
-        s.setPhase(ev.phase);
-        this.audio.notifyPhase(ev.phase);
-        // Cancel any in-flight browser TTS on user-driven interruption.
-        if (ev.phase === 'interrupted' || ev.phase === 'error') {
-          this.browserTts?.cancel();
-        }
+        this.setPhase(ev.phase);
         break;
       case 'server.transcript':
-        if (ev.segment.isFinal) s.pushFinal(ev.turnId, ev.segment.text);
-        else s.setPartial(ev.segment.text);
+        if (!ev.segment.text) break;
+        this.heard = true;
+        if (ev.segment.isFinal) {
+          s.appendMessage(ev.turnId, 'user', ev.segment.text, ' ');
+          s.patch({ partial: '' });
+        } else {
+          s.patch({ partial: ev.segment.text });
+        }
         break;
       case 'server.assistant.delta':
-        s.appendAssistantDelta(ev.turnId, ev.text);
-        this.browserTts?.feed(ev.text);
+        if (this.thinkingSince > 0) {
+          s.patch({ firstWordMs: Math.round(performance.now() - this.thinkingSince) });
+          this.thinkingSince = 0;
+          // The spoken reply is its own cue; chime only when the voice is off.
+          if (!s.settings.voice) playCue('reply');
+        }
+        s.appendMessage(ev.turnId, 'friday', ev.text);
+        if (s.settings.voice) this.browserTts?.feed(ev.text);
         break;
       case 'server.assistant.message':
-        s.completeAssistant(ev.turnId, ev.text);
         this.browserTts?.flush();
         break;
       case 'server.tool.update':
         s.upsertTool(ev.tool);
-        break;
-      case 'server.tts.start':
-        // PCMPlayback is already running; nothing to do.
+        // Say what came before a tool call instead of holding it until the end.
+        if (ev.tool.status === 'pending') this.browserTts?.flush();
         break;
       case 'server.tts.frame':
         // Server-rendered audio. Ignore when we're driving TTS in the browser.
-        if (!this.browserTts) this.audio.handlePCMFrameFromServer(ev.pcmBase64);
+        if (!this.browserTts && s.settings.voice) this.audio.handlePCMFrameFromServer(ev.pcmBase64);
         break;
       case 'server.tts.end':
         this.ws.send({ type: 'client.tts.ended', turnId: ev.turnId });
         break;
       case 'server.error':
-        s.setError(ev.message);
+        this.fail(ev.message);
         break;
       case 'server.pong':
+        s.patch({ roundTripMs: Math.max(0, Date.now() - ev.ts) });
         break;
-      case 'ui.event': {
+      case 'ui.event':
         this.handleUIEvent(ev.name, ev.payload);
         break;
-      }
     }
   }
 
   private handleUIEvent(name: string, payload: any) {
-    const s = useFridayStore.getState();
+    const s = store();
+    const base = { id: payload.id, createdAt: Date.now() };
     switch (name) {
-      case 'ui.show_card': {
-        const card: UICard = {
-          id: payload.id,
-          kind: 'card',
-          title: payload.title,
-          body: payload.body,
-          tone: payload.tone,
-          createdAt: Date.now(),
-        };
-        s.pushCard(card);
+      case 'ui.show_card':
+        s.pushCard({ ...base, kind: 'card', title: payload.title, body: payload.body, tone: payload.tone });
         break;
-      }
-      case 'ui.show_list': {
-        const card: UICard = {
-          id: payload.id,
-          kind: 'list',
-          title: payload.title,
-          items: payload.items,
-          createdAt: Date.now(),
-        };
-        s.pushCard(card);
+      case 'ui.show_list':
+        s.pushCard({ ...base, kind: 'list', title: payload.title, items: payload.items });
         break;
-      }
-      case 'ui.show_image': {
-        const card: UICard = {
-          id: payload.id,
-          kind: 'image',
-          url: payload.url,
-          body: payload.caption,
-          createdAt: Date.now(),
-        };
-        s.pushCard(card);
+      case 'ui.show_image':
+        s.pushCard({ ...base, kind: 'image', url: payload.url, body: payload.caption });
         break;
-      }
       case 'ui.clear':
         s.clearCards(payload.id);
         break;
       case 'ui.scene_preset':
-        s.setScene(payload.preset);
+        s.patch({ scenePreset: payload.preset });
         break;
     }
   }

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import vert from './shaders/particles.vert';
 import frag from './shaders/particles.frag';
 import { useFridayStore } from '../lib/state-store';
+import { signals, voiceLevel } from '../lib/signals';
 
 const COUNT = 450;
 
@@ -84,8 +85,8 @@ export function Particles() {
     const u = material.uniforms;
     u.uTime.value += delta;
     const s = useFridayStore.getState();
-    u.uMicLevel.value = lerp(u.uMicLevel.value, s.micLevel, 0.2);
-    u.uTtsLevel.value = lerp(u.uTtsLevel.value, s.ttsLevel, 0.2);
+    u.uMicLevel.value = lerp(u.uMicLevel.value, signals.micLevel, 0.2);
+    u.uTtsLevel.value = lerp(u.uTtsLevel.value, voiceLevel(performance.now()), 0.2);
     u.uPhase.value = lerp(u.uPhase.value, PHASE_TO_FLOAT[s.phase] ?? 0, 0.06);
   });
 

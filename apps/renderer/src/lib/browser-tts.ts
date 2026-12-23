@@ -22,13 +22,18 @@ export interface BrowserTTSOptions {
   pitch?: number;
   volume?: number;
   onSpeakingChange?: (speaking: boolean) => void;
+  /** Fired as each word starts, for voices that report word boundaries. */
+  onWord?: () => void;
 }
 
 export class BrowserTTS {
   private synth: SpeechSynthesis;
   private voice: SpeechSynthesisVoice | null = null;
   private buffer = '';
-  private speakingCount = 0;
+  /** Queued and playing utterances. Holding them also stops Chrome from
+   *  garbage-collecting one mid-sentence, which would lose its `onend`. */
+  private pending = new Set<SpeechSynthesisUtterance>();
+  private speaking = false;
   private cancelled = false;
 
   static isSupported(): boolean {
@@ -101,10 +106,8 @@ export class BrowserTTS {
     try {
       this.synth.cancel();
     } catch {}
-    if (this.speakingCount > 0) {
-      this.speakingCount = 0;
-      this.opts.onSpeakingChange?.(false);
-    }
+    this.pending.clear();
+    this.setSpeaking(false);
     // Allow feeding again on the next turn.
     setTimeout(() => {
       this.cancelled = false;
@@ -113,7 +116,13 @@ export class BrowserTTS {
 
   /** True if anything is currently being spoken or queued. */
   get isSpeaking(): boolean {
-    return this.speakingCount > 0 || this.synth.speaking || this.synth.pending;
+    return this.pending.size > 0 || this.synth.speaking || this.synth.pending;
+  }
+
+  private setSpeaking(speaking: boolean): void {
+    if (this.speaking === speaking) return;
+    this.speaking = speaking;
+    this.opts.onSpeakingChange?.(speaking);
   }
 
   private utter(text: string): void {
@@ -124,25 +133,27 @@ export class BrowserTTS {
     u.rate = this.opts.rate ?? 1.02;
     u.pitch = this.opts.pitch ?? 1.0;
     u.volume = this.opts.volume ?? 1.0;
-    u.onstart = () => {
-      this.speakingCount++;
-      if (this.speakingCount === 1) this.opts.onSpeakingChange?.(true);
+    // Late events from a cancelled utterance find it gone from `pending`.
+    const done = () => {
+      if (this.pending.delete(u) && this.pending.size === 0) this.setSpeaking(false);
     };
-    u.onend = () => {
-      this.speakingCount = Math.max(0, this.speakingCount - 1);
-      if (this.speakingCount === 0) this.opts.onSpeakingChange?.(false);
+    u.onboundary = (ev) => {
+      if (ev.name === 'word' && this.pending.has(u)) this.opts.onWord?.();
     };
+    u.onend = done;
     u.onerror = (ev) => {
-      this.speakingCount = Math.max(0, this.speakingCount - 1);
-      if (this.speakingCount === 0) this.opts.onSpeakingChange?.(false);
+      done();
       // 'interrupted' / 'canceled' errors are expected on user barge-in.
       if (ev.error !== 'canceled' && ev.error !== 'interrupted') {
         console.warn('[browser-tts] utterance error:', ev.error);
       }
     };
     try {
+      this.pending.add(u);
       this.synth.speak(u);
+      this.setSpeaking(true);
     } catch (err) {
+      done();
       console.warn('[browser-tts] speak failed', err);
     }
   }

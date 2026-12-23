@@ -26,7 +26,7 @@ function loadWorkspaceEnv(): string | null {
 }
 
 const loadedEnvPath = loadWorkspaceEnv();
-import { AgentRouter, ClaudeClient } from '@friday/llm';
+import { AGENTS, AgentRouter, buildSystem, createLLMProvider, missingProviderEnv } from '@friday/llm';
 import {
   ConversationSummariser,
   VectorStore,
@@ -47,8 +47,7 @@ async function main() {
   log.info(
     {
       envFile: loadedEnvPath ?? '(none — relying on process env)',
-      model: cfg.BEDROCK_MODEL_ID,
-      region: cfg.AWS_REGION,
+      llm: cfg.FRIDAY_LLM_PROVIDER,
       port: cfg.ORCHESTRATOR_PORT,
       host: cfg.ORCHESTRATOR_HOST,
     },
@@ -57,12 +56,8 @@ async function main() {
 
   // Verify critical secrets up-front for a fast failure with a clear message.
   // ELEVENLABS_API_KEY is optional now — pipeline falls back to text-only.
-  const required: Array<[string, string]> = [
-    ['AWS_ACCESS_KEY_ID', cfg.AWS_ACCESS_KEY_ID],
-    ['AWS_SECRET_ACCESS_KEY', cfg.AWS_SECRET_ACCESS_KEY],
-    ['DEEPGRAM_API_KEY', cfg.DEEPGRAM_API_KEY],
-  ];
-  const missing = required.filter(([, v]) => !v).map(([k]) => k);
+  const missing = missingProviderEnv(cfg);
+  if (!cfg.DEEPGRAM_API_KEY) missing.push('DEEPGRAM_API_KEY');
   if (missing.length > 0) {
     log.error({ missing }, 'missing required env vars — copy .env.example to .env and fill them');
     process.exit(1);
@@ -97,26 +92,21 @@ async function main() {
     );
   }
 
-  // Claude + router (both backed by the same Bedrock-hosted Sonnet 3).
-  const claude = new ClaudeClient({
-    ...bedrockCreds,
-    defaultModel: cfg.BEDROCK_MODEL_ID,
-    maxTokens: cfg.FRIDAY_MAX_TOKENS,
-  });
-  const router = new AgentRouter({
-    ...bedrockCreds,
-    model: cfg.BEDROCK_MODEL_ID,
-  });
-  const summariser = new ConversationSummariser({
-    ...bedrockCreds,
-    model: cfg.BEDROCK_MODEL_ID,
-    store,
-  });
+  const llm = createLLMProvider(cfg);
+  log.info({ provider: llm.name, model: llm.model }, 'llm ready');
+  const router = new AgentRouter(llm);
+  const summariser = new ConversationSummariser({ complete: (o) => llm.complete(o), store });
 
   // Buses + tools + state.
   const uiBus = new EventBus<UIEventMap>();
   const pipelineBus = new EventBus<PipelineEvents>();
   const registry = buildToolRegistry({ store, uiBus });
+  llm
+    .warm?.({
+      system: buildSystem(AGENTS.orchestrator),
+      tools: registry.describe({ tags: AGENTS.orchestrator.toolTags }),
+    })
+    .catch((err) => log.warn({ err }, 'llm warm-up failed'));
   const state = new FridayStateMachine();
   const interrupts = new InterruptionManager();
 
@@ -128,7 +118,7 @@ async function main() {
     registry,
     store,
     summariser,
-    claude,
+    llm,
     router,
     deepgramApiKey: cfg.DEEPGRAM_API_KEY,
     deepgramModel: cfg.DEEPGRAM_MODEL,
@@ -137,7 +127,6 @@ async function main() {
     elevenLabsVoiceId: cfg.ELEVENLABS_VOICE_ID,
     elevenLabsModel: cfg.ELEVENLABS_MODEL,
     disableTts: cfg.FRIDAY_DISABLE_TTS || !cfg.ELEVENLABS_API_KEY,
-    bedrockModelId: cfg.BEDROCK_MODEL_ID,
     maxTokens: cfg.FRIDAY_MAX_TOKENS,
   });
 
@@ -149,11 +138,13 @@ async function main() {
     pipeline,
     pipelineBus,
     uiBus,
+    llm: { provider: llm.name, model: llm.model },
   });
   await ws.start();
 
   lifecycle.register(async () => {
     await pipeline.shutdown();
+    await llm.close?.();
     await ws.stop();
     await shutdownPool();
   });

@@ -1,15 +1,11 @@
-import AnthropicBedrock from '@anthropic-ai/bedrock-sdk';
 import { getLogger, type AgentMessage } from '@friday/shared';
 import type { VectorStore } from './vector-store.js';
 
 const log = getLogger('memory:summary');
 
 export interface SummariserOptions {
-  region: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  model: string;
+  /** One-shot completion supplied by the active LLM provider. */
+  complete(opts: { system: string; prompt: string; maxTokens?: number }): Promise<string>;
   store: VectorStore;
   /** Number of turns to keep before summarising the oldest half. */
   bufferTurns?: number;
@@ -24,19 +20,12 @@ const SYSTEM = `You are Friday's memory compactor. Given a slice of conversation
  * retrievable long-term memory in the same pass.
  */
 export class ConversationSummariser {
-  private client: AnthropicBedrock;
-  private readonly model: string;
+  private readonly complete: SummariserOptions['complete'];
   private readonly bufferTurns: number;
   private store: VectorStore;
 
   constructor(opts: SummariserOptions) {
-    this.client = new AnthropicBedrock({
-      awsRegion: opts.region,
-      awsAccessKey: opts.accessKeyId,
-      awsSecretKey: opts.secretAccessKey,
-      awsSessionToken: opts.sessionToken,
-    });
-    this.model = opts.model;
+    this.complete = opts.complete;
     this.bufferTurns = opts.bufferTurns ?? 12;
     this.store = opts.store;
   }
@@ -54,17 +43,7 @@ export class ConversationSummariser {
     const slice = toSummarise.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n');
 
     try {
-      const resp = await this.client.messages.create({
-        model: this.model,
-        max_tokens: 300,
-        system: SYSTEM,
-        messages: [{ role: 'user', content: slice }],
-      });
-      const text = resp.content
-        .filter((b: { type: string }) => b.type === 'text')
-        .map((b: { type: string; text?: string }) => b.text ?? '')
-        .join('\n')
-        .trim();
+      const text = (await this.complete({ system: SYSTEM, prompt: slice })).trim();
       if (text && text.toUpperCase() !== 'NONE') {
         const facts = text
           .split(/\n+/)

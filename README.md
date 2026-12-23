@@ -37,7 +37,7 @@ Friday is a small, opinionated platform for building a voice-first assistant on 
 - **Native tool use** — Claude can call local functions (system info, math, HTTP fetch, UI cards, memory read/write) via the Anthropic SDK's tool API.
 - **Persistent semantic memory** — every turn is summarised into facts and embedded with Cohere Multilingual v3 via Bedrock; relevant facts are surfaced into Claude's context on subsequent turns.
 - **Real interruption** — start speaking while Friday is talking and the LLM stream, the speech synth and the audio playback all stop within milliseconds.
-- **A single-file CSS "presence"** — a pulsing orb that reacts to the audio level and phase. Zero GPU work. The original Three.js cinematic scene is still in the repo and can be re-enabled by changing one import.
+- **An interactive hologram**: drag it to spin, click it to talk or stop. It moves with your microphone and with each word Friday speaks, changes colour by state (blue listening, amber thinking and speaking, red on error), and shows running tools. Drawn on a 2D canvas that lowers its own detail if frames run long. The original Three.js scene is still in the repo.
 - **Hard requirements only on what matters** — AWS + Deepgram. Everything else (ElevenLabs, Picovoice, custom voices) is optional and degrades gracefully.
 
 ---
@@ -101,7 +101,24 @@ pnpm dev
 - **Vite** dev server at <http://localhost:5174>
 - **Orchestrator** on `ws://127.0.0.1:8787`
 
-Open <http://localhost:5174>, grant microphone permission, and press **Space** (or click **WAKE**). Type into the **TEXT** box for keyboard-only mode.
+Open <http://localhost:5174>, grant microphone permission, and press **Space** (or click **Talk** or the hologram). To type instead, press **/**. **Esc** stops Friday and **Ctrl+K** opens every command.
+
+---
+
+## Choosing the LLM
+
+`pnpm dev` asks which LLM to use. Skip the question with `pnpm dev --llm=<id>`.
+
+| Id | Uses | Needs |
+|---|---|---|
+| `claude-subscription` | Your own Claude Code login, through `claude -p` | [Claude Code](https://code.claude.com) installed and signed in |
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI API | `OPENAI_API_KEY` |
+| `bedrock` | Claude on AWS Bedrock | AWS keys |
+
+With `claude-subscription`, usage counts towards your plan's limits, and chats are not saved to your Claude Code history. It is meant for personal use on your own machine; anyone else running Friday needs their own login or an API key.
+
+Deepgram is needed for every option. Long-term memory needs AWS keys; without them Friday runs with memory off.
 
 ---
 
@@ -118,7 +135,7 @@ Open <http://localhost:5174>, grant microphone permission, and press **Space** (
 
 **Want it fully free?**
 - Skip ElevenLabs → leave `VITE_TTS_MODE=browser` (default). The OS's `speechSynthesis` does TTS locally.
-- Skip Picovoice → leave the access key empty. Press **Space** or click **WAKE** instead of saying "Jarvis".
+- Skip Picovoice → leave the access key empty. Press **Space** or click **Talk** instead of saying "Jarvis".
 - AWS Bedrock and Deepgram are the only true costs. Both have generous free credit at signup.
 
 ---
@@ -183,7 +200,7 @@ friday/
 │           │   ├── browser-tts.ts    speechSynthesis wrapper
 │           │   └── state-store.ts    zustand UI state
 │           ├── scene/                Visual presence
-│           │   ├── SimpleBackdrop.tsx   CSS-only orb (default)
+│           │   ├── Hologram.tsx + hologram-engine.ts   Canvas 2D hologram (default)
 │           │   └── Scene.tsx + Core/Particles/Rings/Stars
 │           │                            Three.js cinematic version
 │           │                            (swap in App.tsx to enable)
@@ -324,7 +341,7 @@ All agent specs live in [`packages/llm/src/agents.ts`](packages/llm/src/agents.t
 | Tool | Purpose |
 |---|---|
 | `get_current_time` | Local time (optionally in a given IANA timezone). |
-| `compute` | Safe arithmetic expressions with `Math.*`. |
+| `compute` | Arithmetic with `Math.*` functions. Parsed, never run as code. |
 | `system_info` | CPU count, total/free memory, uptime, OS. |
 | `http_get` | Read-only HTTP fetch with body cap, abort signal, no mutation. |
 | `memory_remember` | Store a fact in the vector store. |
@@ -397,7 +414,7 @@ If `ELEVENLABS_API_KEY` is empty OR `FRIDAY_DISABLE_TTS=true`, the orchestrator 
 
 ## Wake word (optional)
 
-The default flow is **manual trigger**: press `Space` or click `WAKE`. Hands-free wake word requires a free [Picovoice](https://console.picovoice.ai) access key.
+The default flow is **manual trigger**: press `Space` or click **Talk**. Hands-free wake word requires a free [Picovoice](https://console.picovoice.ai) access key.
 
 When the key is set:
 - The renderer loads Porcupine (WASM, ~1.7 MB) and the chosen keyword model in a Web Worker.
@@ -438,12 +455,13 @@ pnpm migrate          # idempotent: db + extension + tables
 
 In [`apps/renderer/src/App.tsx`](apps/renderer/src/App.tsx) change:
 ```ts
-import { SimpleBackdrop as Scene } from './scene/SimpleBackdrop';
+import { Hologram } from './scene/Hologram';
 ```
 to:
 ```ts
 import { Scene } from './scene/Scene';
 ```
+and render `<Scene />` where `<Hologram controller={controller} />` is.
 The full Three.js scene (orb with GLSL noise shader, particles, rings, bloom) lives in [`apps/renderer/src/scene/Scene.tsx`](apps/renderer/src/scene/Scene.tsx).
 
 ---

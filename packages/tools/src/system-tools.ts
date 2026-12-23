@@ -1,4 +1,5 @@
 import { defineTool, z, type AnyToolDefinition } from '@friday/llm';
+import { evaluateArithmetic } from './arithmetic.js';
 
 export function buildSystemTools(): AnyToolDefinition[] {
   return [
@@ -34,20 +35,7 @@ export function buildSystemTools(): AnyToolDefinition[] {
       input: z.object({
         expression: z.string().describe('e.g. "(12 * 7) + Math.sqrt(81)"'),
       }),
-      run: async ({ expression }) => {
-        // Allow digits, whitespace, arithmetic operators, parens, dot, comma,
-        // and ASCII letters (for Math.*). Disallow assignment, brackets,
-        // semicolons, quotes, backticks — anything that could escape arithmetic.
-        if (!/^[\d\s+\-*/%().,A-Za-z_]+$/.test(expression)) {
-          throw new Error('Expression contains disallowed characters.');
-        }
-        // eslint-disable-next-line no-new-func
-        const result = Function('Math', `"use strict"; return (${expression});`)(Math);
-        if (typeof result !== 'number' || !Number.isFinite(result)) {
-          throw new Error('Expression did not evaluate to a finite number.');
-        }
-        return { expression, result };
-      },
+      run: async ({ expression }) => ({ expression, result: evaluateArithmetic(expression) }),
     }),
 
     defineTool({

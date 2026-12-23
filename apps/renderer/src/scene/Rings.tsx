@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useFridayStore } from '../lib/state-store';
+import { signals, voiceLevel } from '../lib/signals';
 
 const RING_COUNT = 3;
 
@@ -57,8 +57,7 @@ export function Rings() {
 
   useFrame((_state, delta) => {
     if (!meshRef.current) return;
-    const s = useFridayStore.getState();
-    const energy = 0.3 + s.ttsLevel * 1.5 + s.micLevel * 0.6;
+    const energy = 0.3 + voiceLevel(performance.now()) * 1.5 + signals.micLevel * 0.6;
     for (let i = 0; i < RING_COUNT; i++) {
       const r = rotations[i]!;
       r.rx += delta * r.speed;

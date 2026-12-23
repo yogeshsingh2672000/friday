@@ -127,7 +127,8 @@ export class WSClient {
   }
 
   private startPing() {
-    const interval = this.opts.pingMs ?? 10_000;
+    const interval = this.opts.pingMs ?? 5_000;
+    this.send({ type: 'client.ping', ts: Date.now() });
     this.pingTimer = window.setInterval(() => {
       this.send({ type: 'client.ping', ts: Date.now() });
     }, interval);

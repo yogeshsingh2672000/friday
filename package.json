@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "turbo run build",
-    "dev": "turbo run dev --parallel --concurrency=20",
+    "dev": "node scripts/start.mjs",
     "dev:orchestrator": "pnpm --filter @friday/orchestrator dev",
     "dev:renderer": "pnpm --filter @friday/renderer dev",
     "lint": "turbo run lint",

@@ -17,7 +17,7 @@ const ALLOWED: Record<FridayPhase, FridayPhase[]> = {
   transcribing: ['thinking', 'idle', 'interrupted', 'error'],
   thinking: ['speaking', 'tool_calling', 'interrupted', 'idle', 'error'],
   tool_calling: ['thinking', 'speaking', 'interrupted', 'error'],
-  speaking: ['idle', 'interrupted', 'listening', 'error'],
+  speaking: ['idle', 'tool_calling', 'interrupted', 'listening', 'error'],
   interrupted: ['idle', 'listening', 'error'],
   error: ['idle', 'listening'],
 };

@@ -14,9 +14,9 @@ import { DeepgramSession } from '@friday/stt';
 import {
   AGENTS,
   AgentRouter,
-  ClaudeClient,
   buildSystem,
   type AgentId,
+  type LLMProvider,
   type StreamEvent,
   type ToolRegistry,
 } from '@friday/llm';
@@ -48,7 +48,7 @@ export interface PipelineConfig {
   registry: ToolRegistry;
   store: VectorStore;
   summariser: ConversationSummariser;
-  claude: ClaudeClient;
+  llm: LLMProvider;
   router: AgentRouter;
   deepgramApiKey: string;
   deepgramModel: string;
@@ -58,8 +58,6 @@ export interface PipelineConfig {
   elevenLabsModel: string;
   /** When true, the pipeline skips ElevenLabs entirely and runs text-only. */
   disableTts: boolean;
-  /** Single Bedrock model used by every agent. */
-  bedrockModelId: string;
   maxTokens: number;
 }
 
@@ -75,6 +73,8 @@ interface ActiveTurn {
   endpointFired: boolean;
 }
 
+const MEMORY_RETRY_MS = 60_000;
+
 /**
  * Realtime pipeline coordinator. One Pipeline instance per session (one
  * connected renderer). Holds long-lived Deepgram + ElevenLabs sessions per
@@ -82,6 +82,7 @@ interface ActiveTurn {
  * components.
  */
 export class Pipeline {
+  private memoryRetryAt = 0;
   private history: AgentMessage[] = [];
   private active: ActiveTurn | null = null;
 
@@ -94,9 +95,10 @@ export class Pipeline {
   /**
    * Begin a new turn — called when the wake word fires on the client. Opens
    * a Deepgram session and arms cancellation. Audio frames must be pushed
-   * via `pushAudio()` afterwards.
+   * via `pushAudio()` afterwards. With `audio: false` (typed input) no Deepgram
+   * session is opened.
    */
-  async beginTurn(): Promise<string> {
+  async beginTurn({ audio = true }: { audio?: boolean } = {}): Promise<string> {
     if (this.active) {
       // Already a turn in flight — interrupt it cleanly first.
       await this.interrupt('manual');
@@ -136,6 +138,11 @@ export class Pipeline {
       llmFinished: false,
       endpointFired: false,
     };
+
+    if (!audio) {
+      this.cfg.state.transition('transcribing', 'typed input');
+      return turnId;
+    }
 
     stt.on(async (ev) => {
       if (!this.active || this.active.turnId !== turnId) return;
@@ -209,11 +216,11 @@ export class Pipeline {
    * fires utterance_end. Triggers STT finalisation and starts the LLM stream.
    */
   async finishAudio(): Promise<void> {
-    if (!this.active) return;
-    try {
-      this.active.stt.finish();
-    } catch {}
-    await this.handleEndpoint(this.active.turnId);
+    const turn = this.active;
+    if (!turn || turn.endpointFired) return;
+    // The last words are often still being transcribed at this point.
+    await turn.stt.finish();
+    await this.handleEndpoint(turn.turnId);
   }
 
   /**
@@ -227,6 +234,12 @@ export class Pipeline {
     if (!trimmed) return;
     this.active.finalText = (this.active.finalText + ' ' + trimmed).trim();
     this.cfg.state.appendFinalTranscript(trimmed);
+    void this.cfg.bus.emit('stt.final', { turnId: this.active.turnId, text: trimmed });
+  }
+
+  /** Forget the conversation so far. Long-term memories are not affected. */
+  clearHistory(): void {
+    this.history = [];
   }
 
   private async handleEndpoint(turnId: string): Promise<void> {
@@ -243,6 +256,7 @@ export class Pipeline {
     }
     this.runLLM(turnId).catch(async (err) => {
       log.error({ err }, 'LLM stream crashed');
+      if (this.active?.turnId !== turnId) return;
       this.cfg.state.setError((err as Error).message);
       this.cfg.state.transition('error', 'llm crash');
       await this.cfg.bus.emit('pipeline.error', { error: err as Error, recoverable: true });
@@ -251,42 +265,33 @@ export class Pipeline {
   }
 
   private async runLLM(turnId: string): Promise<void> {
-    if (!this.active || this.active.turnId !== turnId) return;
-    this.active.llmStarted = true;
-    const userText = (this.active.finalText || this.active.partialText).trim();
+    const turn = this.active;
+    if (!turn || turn.turnId !== turnId) return;
+    // An interrupt can replace `this.active` during any await below, so the
+    // rest of this method works on `turn` and stops once it is superseded.
+    const superseded = () => this.active !== turn || turn.token.isCancelled;
+    turn.llmStarted = true;
+    if (turn.partialText) {
+      await this.cfg.bus.emit('stt.final', { turnId, text: turn.partialText });
+    }
+    const userText = `${turn.finalText} ${turn.partialText}`.trim();
     if (!userText) return;
 
     // Close STT — we have what we need; saves tokens during long replies.
     try {
-      await this.active.stt.close();
+      await turn.stt.close();
     } catch {}
+    if (superseded()) return;
 
     this.cfg.state.transition('thinking', 'llm start');
 
-    // Route to specialist.
-    let agentId: AgentId = 'orchestrator';
-    try {
-      const decision = await this.cfg.router.route(userText, this.active.token.toAbortSignal());
-      agentId = decision.agent;
-      await this.cfg.bus.emit('agent.route', { turnId, agent: agentId, reason: decision.reason });
-    } catch (err) {
-      log.warn({ err }, 'router failed; orchestrator fallback');
-    }
-
+    // Neither depends on the other, so the turn only waits for the slower one.
+    const [agentId, memorySnippet] = await Promise.all([
+      this.chooseAgent(turnId, userText, turn.token),
+      this.recall(userText),
+    ]);
+    if (superseded()) return;
     const agent = AGENTS[agentId];
-
-    // Retrieve memory context — best-effort.
-    let memorySnippet = '';
-    try {
-      const hits = await this.cfg.store.search(userText, { limit: 4 });
-      if (hits.length > 0) {
-        memorySnippet =
-          'Relevant memories:\n' +
-          hits.map((h, i) => `${i + 1}. ${h.text}`).join('\n');
-      }
-    } catch (err) {
-      log.warn({ err }, 'memory retrieval failed');
-    }
 
     this.history.push({ role: 'user', content: userText, ts: Date.now() });
 
@@ -307,7 +312,7 @@ export class Pipeline {
         model: this.cfg.elevenLabsModel,
         outputFormat: 'pcm_24000',
       });
-      this.active.tts = tts;
+      turn.tts = tts;
     } else {
       log.info({ disableTts: this.cfg.disableTts }, 'TTS disabled — text-only mode');
     }
@@ -336,45 +341,38 @@ export class Pipeline {
 
     if (tts) {
       try {
-        await tts.open(this.active.token);
+        await tts.open(turn.token);
         await this.cfg.bus.emit('tts.start', { turnId, sampleRate: tts.pcmSampleRate });
       } catch (err) {
         log.error({ err }, 'TTS open failed — continuing text-only');
-        this.active.tts = null;
+        turn.tts = null;
       }
+      if (superseded()) return;
     }
 
-    const system = buildSystem(agent, memorySnippet);
-    // Single Bedrock-hosted model for every agent. Agents still differentiate
-    // via system prompt, temperature, max tokens, and tool subset.
-    const model = agent.model ?? this.cfg.bedrockModelId;
-
-    let firstSpeakingFired = false;
     let assembledText = '';
 
     try {
-      const stream = this.cfg.claude.run({
-        model,
-        system,
+      const stream = this.cfg.llm.run({
+        model: agent.model,
+        system: buildSystem(agent),
+        context: memorySnippet,
         messages,
         temperature: agent.temperature,
         maxTokens: agent.maxTokens ?? this.cfg.maxTokens,
         tools,
         registry: this.cfg.registry,
-        toolContext: { sessionId: this.cfg.state.sessionId, turnId, token: this.active.token },
+        toolContext: { sessionId: this.cfg.state.sessionId, turnId, token: turn.token },
         maxToolIterations: 6,
-        token: this.active.token,
+        token: turn.token,
       });
 
       for await (const ev of stream) {
-        if (this.active.token.isCancelled) break;
+        if (superseded()) break;
         await this.handleStreamEvent(ev, turnId, async (delta) => {
           assembledText += delta;
-          if (!firstSpeakingFired) {
-            firstSpeakingFired = true;
-            this.cfg.state.transition('speaking', 'first delta');
-          }
-          if (this.active?.tts) this.active.tts.feedSentenceAware(delta);
+          this.cfg.state.transition('speaking', 'text delta');
+          turn.tts?.feedSentenceAware(delta);
         });
       }
     } catch (err) {
@@ -385,16 +383,17 @@ export class Pipeline {
       }
     }
 
-    this.active.llmFinished = true;
-    this.cfg.state.appendAssistantText('');
+    turn.llmFinished = true;
     if (assembledText.length > 0) {
       this.history.push({ role: 'assistant', content: assembledText, ts: Date.now() });
     }
 
-    if (this.active.tts) {
+    if (superseded()) return;
+
+    if (turn.tts) {
       try {
-        this.active.tts.flush();
-        await this.active.tts.close();
+        turn.tts.flush();
+        await turn.tts.close();
       } catch {}
     } else {
       // No TTS — end immediately.
@@ -403,12 +402,48 @@ export class Pipeline {
     }
 
     // Compact memory in the background — never block the next turn.
+    const historyBefore = this.history;
+    const lengthBefore = historyBefore.length;
     void this.cfg.summariser
       .compact(this.cfg.state.sessionId, this.history)
       .then((kept) => {
-        if (kept.length !== this.history.length) this.history = kept;
+        // Turns may have been added meanwhile, so drop only what was compacted.
+        const compacted = lengthBefore - kept.length;
+        if (compacted > 0 && this.history === historyBefore) {
+          this.history = this.history.slice(compacted);
+        }
       })
       .catch((err) => log.warn({ err }, 'compaction failed'));
+  }
+
+  private async chooseAgent(
+    turnId: string,
+    userText: string,
+    token: CancellationToken,
+  ): Promise<AgentId> {
+    try {
+      const { agent, reason } = await this.cfg.router.route(userText, token.toAbortSignal());
+      if (!token.isCancelled) await this.cfg.bus.emit('agent.route', { turnId, agent, reason });
+      return agent;
+    } catch (err) {
+      log.warn({ err }, 'router failed; orchestrator fallback');
+      return 'orchestrator';
+    }
+  }
+
+  /** Long-term memories relevant to `userText`; empty when unavailable. */
+  private async recall(userText: string): Promise<string> {
+    if (Date.now() < this.memoryRetryAt) return '';
+    try {
+      const hits = await this.cfg.store.search(userText, { limit: 4 });
+      if (hits.length === 0) return '';
+      return 'Relevant memories:\n' + hits.map((h, i) => `${i + 1}. ${h.text}`).join('\n');
+    } catch (err) {
+      // Every turn waits for this call, so don't repeat one that just failed.
+      this.memoryRetryAt = Date.now() + MEMORY_RETRY_MS;
+      log.warn({ err }, 'memory retrieval failed; pausing it for a minute');
+      return '';
+    }
   }
 
   private async handleStreamEvent(

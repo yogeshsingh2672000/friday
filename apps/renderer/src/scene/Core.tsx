@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import vert from './shaders/orb.vert';
 import frag from './shaders/orb.frag';
 import { useFridayStore } from '../lib/state-store';
+import { signals, voiceLevel } from '../lib/signals';
 
 const PHASE_TO_FLOAT: Record<string, number> = {
   idle: 0,
@@ -52,13 +53,13 @@ export function Core() {
     u.uTime.value += delta;
     const s = useFridayStore.getState();
     // Smooth-follow levels to avoid jitter
-    u.uMicLevel.value = lerp(u.uMicLevel.value, s.micLevel, 0.2);
-    u.uTtsLevel.value = lerp(u.uTtsLevel.value, s.ttsLevel, 0.25);
+    u.uMicLevel.value = lerp(u.uMicLevel.value, signals.micLevel, 0.2);
+    u.uTtsLevel.value = lerp(u.uTtsLevel.value, voiceLevel(performance.now()), 0.25);
     u.uPhase.value = lerp(u.uPhase.value, PHASE_TO_FLOAT[s.phase] ?? 0, 0.08);
 
     // Phase-driven idle amplitude
     const baseAmp = s.phase === 'idle' ? 0.04 : s.phase === 'listening' ? 0.08 : 0.06;
-    u.uAmplitude.value = lerp(u.uAmplitude.value, baseAmp + s.micLevel * 0.2 + s.ttsLevel * 0.4, 0.1);
+    u.uAmplitude.value = lerp(u.uAmplitude.value, baseAmp + signals.micLevel * 0.2 + voiceLevel(performance.now()) * 0.4, 0.1);
 
     // Mood palette
     const cool = sceneColorCool(s.scenePreset);
