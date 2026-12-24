@@ -445,20 +445,37 @@ kbd { font: inherit; font-size: 13px; padding: 1px 8px; border-radius: 6px; colo
 
 /* ---------------------------------------------------------------- canvas */
 .hud[data-canvas='true'] main { gap: 10px; }
-.hud[data-canvas='true'] .stage { flex: none; height: clamp(84px, 17vh, 150px); }
-.hud[data-canvas='true'] .bubble { top: 0; }
-.hud[data-canvas='true'] .bubble ol { max-height: min(340px, 45vh); }
-.hud[data-canvas='true'] .caption { min-height: 1.3em; max-height: 2.7em; font-size: 17px; }
+/* Without a canvas the wrapper has no box of its own. */
+.focus { display: contents; }
+.chips { order: 1; }
+.focus > .caption { order: 2; }
+/* With one, Friday sits on a strip along its bottom: words left, ball right. */
+.hud[data-canvas='true'] {
+  --strip: 84px;
+  --ball: 140px;
+}
+.hud[data-canvas='true'] .focus { position: relative; flex: 1; width: 100%; min-height: 0; display: flex; }
+.hud[data-canvas='true'] .stage { position: absolute; inset: auto 0 0; z-index: 2; height: var(--strip); container-type: normal; pointer-events: none; }
+.hud[data-canvas='true'] .stage > * { pointer-events: auto; }
+.hud[data-canvas='true'] .hologram { position: absolute; right: 8px; bottom: 6px; width: var(--ball); height: var(--ball); border-radius: 50%; background: radial-gradient(circle, #0d1624 58%, transparent 71%); }
+.hud[data-canvas='true'] .caption { position: absolute; left: 18px; right: calc(var(--ball) + 22px); top: calc(100% - var(--strip) + 29px); width: auto; min-height: 0; max-height: 2.6em; font-size: 16px; text-align: left; }
+.hud[data-canvas='true'] .bubble { top: auto; bottom: calc(100% - 27px); left: 6px; width: auto; max-width: calc(100% - var(--ball) - 20px); border-radius: 10px; background: none; box-shadow: none; transform-origin: 0 100%; }
+.hud[data-canvas='true'] .bubble::before, .hud[data-canvas='true'] .bubble::after { display: none; }
+.hud[data-canvas='true'] .bubble > button { display: flex; align-items: baseline; gap: 12px; padding: 2px 12px; }
+.hud[data-canvas='true'] .bubble > button > span { min-width: 0; gap: 12px; }
+.hud[data-canvas='true'] .bubble > button:hover { background: rgb(255 255 255 / 0.09); }
+.hud[data-canvas='true'] .bubble[data-open='true'] { display: flex; flex-direction: column-reverse; width: 360px; background: #16202f; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 14px 34px rgb(0 0 0 / 0.5); }
+.hud[data-canvas='true'] .bubble ol { max-height: min(340px, 42vh); border-top: 0; border-bottom: 1px solid rgb(255 255 255 / 0.1); padding-top: 14px; }
 .hud[data-wide='true'] { grid-template: 'top' auto 'main' minmax(0, 1fr) 'dock' auto / minmax(0, 1fr); }
 .hud[data-wide='true'] :is(.left, .right) { display: none; }
 .canvas { flex: 1; width: 100%; min-height: 0; display: flex; flex-direction: column; background: #0d1624; animation: arrive 320ms cubic-bezier(0.2, 0.9, 0.3, 1); }
 .canvas > header { display: flex; align-items: center; gap: 4px; padding: 10px 10px 8px 18px; }
 .canvas > header h2 { flex: 1; min-width: 0; font-size: 19px; font-weight: 600; text-wrap: balance; }
-.canvas .blocks { flex: 1; display: flex; flex-direction: column; gap: 20px; padding: 4px 18px 20px; }
+.canvas .blocks { flex: 1; display: flex; flex-direction: column; gap: 20px; margin-bottom: var(--strip); padding: 4px 18px calc(var(--ball) - var(--strip) + 12px); border-bottom: 1px solid rgb(255 255 255 / 0.1); }
 .canvas .block { flex: none; min-width: 0; }
 .canvas h3 { font-size: 15px; font-weight: 600; margin-bottom: 8px; color: color-mix(in srgb, var(--accent) 55%, white); }
 .canvas .prose { font-size: 17px; line-height: 1.5; white-space: pre-line; max-width: 68ch; user-select: text; }
-.table-wrap { max-height: 420px; overflow: auto; }
+.table-wrap { overflow-x: auto; }
 .canvas table { width: 100%; border-collapse: collapse; font-size: 15px; user-select: text; }
 .canvas th { position: sticky; top: 0; z-index: 1; text-align: left; font-weight: 500; font-size: 14px; color: var(--muted); background: #0d1624; }
 .canvas :is(th, td) { padding: 8px 14px 8px 0; border-bottom: 1px solid rgb(255 255 255 / 0.09); vertical-align: top; overflow-wrap: break-word; }
@@ -604,6 +621,7 @@ kbd { font: inherit; font-size: 13px; padding: 1px 8px; border-radius: 6px; colo
   .popover.up .popover-box { bottom: 130px; }
   .timeline li { grid-template-columns: 72px 1fr; gap: 14px; }
   .places { grid-template-columns: 1fr; }
+  .hud[data-canvas='true'] { --ball: 112px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }

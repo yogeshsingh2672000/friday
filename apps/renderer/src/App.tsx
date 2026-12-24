@@ -156,13 +156,16 @@ export function App() {
         <DisplayPanel controller={controller} />
       </aside>
       <main>
-        <div className="stage">
-          <Hologram controller={controller} />
-          <ThoughtBubble />
+        {/* One element throughout, so the hologram moves without starting again. */}
+        <div className="focus">
+          <CanvasView controller={controller} />
+          <div className="stage">
+            <Hologram controller={controller} />
+            <ThoughtBubble />
+          </div>
+          <Caption />
         </div>
-        <CanvasView controller={controller} />
         <Chips controller={controller} />
-        <Caption />
       </main>
       <aside className="right">
         {showConversation && <Conversation controller={controller} />}

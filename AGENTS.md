@@ -101,6 +101,7 @@ on `Pipeline` and call it.
 ### Canvas
 - [`canvas.ts`](packages/shared/src/canvas.ts) has the block types, [`tools/canvas.ts`](packages/tools/src/canvas.ts) the schema and the store, [`Canvas.tsx`](apps/renderer/src/ui/canvas/Canvas.tsx) draws them. A new block needs all three.
 - The store keeps the scopes a canvas was made from and removes it when a permission ends. Always change it through `CanvasStore.put`.
+- While a canvas is open, Friday sits on a strip along its bottom (`--strip`, `--ball` in `styles.css`): words left, ball right. `.stage` stays the same element, so the hologram is moved, not restarted.
 - SVG from the model is shown only as an `<img>`, never inserted into the page.
 - Money formulas live in [`money.ts`](packages/shared/src/money.ts), used by both the tool and the sliders. `income_tax` names its year; check the slabs after each Budget.
 
