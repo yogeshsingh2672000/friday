@@ -1,4 +1,4 @@
-import type { Alert, PermissionAsk, PermissionStatus, Scope, UpcomingItem } from './permissions.js';
+import type { Alert, PermissionAsk, PermissionStatus, PhoneStatus, Scope, UpcomingItem } from './permissions.js';
 import type { FridayPhase, FridayState, ToolCallSummary, TranscriptSegment } from './types.js';
 
 export type ClientToServer =
@@ -26,7 +26,17 @@ export type ClientToServer =
   | { type: 'client.screen'; id: string; jpegBase64: string | null }
   | { type: 'client.meeting.start' }
   | { type: 'client.meeting.audio'; pcmBase64: string }
-  | { type: 'client.meeting.stop' };
+  | { type: 'client.meeting.stop' }
+  | { type: 'client.canvas'; open: string | null }
+  | { type: 'client.skill.stop' }
+  | { type: 'client.phone'; action: 'on' | 'off' | 'code' | 'forget' };
+
+export interface SkillInfo {
+  name: string;
+  title: string;
+  example?: string;
+  icon?: string;
+}
 
 /** Work in a turn that is neither a tool call nor the model itself. */
 export interface TurnStep {
@@ -45,10 +55,18 @@ export type ServerToClient =
       llm: { provider: string; model: string };
       /** Speech services in use; `tts` is null when the browser does the talking. */
       voice: { stt: string; tts: string | null };
+      /** A phone cannot give permissions; only the computer can. */
+      device: 'computer' | 'phone';
       tools: Array<{ name: string; description: string }>;
       /** Whether long-term memory works; null until it has been tried. */
       memory: boolean | null;
     }
+  | { type: 'server.skills'; skills: SkillInfo[] }
+  /** A skill that stays on until it is stopped; null when there is none. */
+  | { type: 'server.skill'; active: { name: string; title: string; talks: boolean } | null }
+  | { type: 'server.phone'; phone: PhoneStatus }
+  /** Another service listens for now; null when the usual one is back. */
+  | { type: 'server.listening'; stt: string; problem: string | null }
   | { type: 'server.permissions'; permissions: PermissionStatus[] }
   | { type: 'server.permission.ask'; ask: PermissionAsk }
   | { type: 'server.permission.closed'; id: string }

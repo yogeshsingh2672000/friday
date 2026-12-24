@@ -16,6 +16,7 @@ interface Reminder {
   text: string;
   at: number;
   repeat: Repeat;
+  timer?: boolean;
 }
 
 interface Watch {
@@ -76,7 +77,7 @@ export class Planner {
     const { reminders, watches, briefing } = this.store.value;
     const items: UpcomingItem[] = [
       ...reminders.map((r) => ({
-        id: r.id, kind: 'reminder' as const, title: r.text, at: r.at,
+        id: r.id, kind: 'reminder' as const, title: r.text, at: r.at, ...(r.timer && { timer: true }),
         ...(r.repeat !== 'none' && { detail: `Repeats ${r.repeat === 'weekdays' ? 'on weekdays' : r.repeat}` }),
       })),
       ...watches.map((w) => ({
@@ -90,10 +91,10 @@ export class Planner {
     return items.sort((a, b) => a.at - b.at);
   }
 
-  remind(text: string, at: number, repeat: Repeat = 'none'): Reminder {
+  remind(text: string, at: number, repeat: Repeat = 'none', timer = false): Reminder {
     if (!Number.isFinite(at)) throw new Error('That time is not valid. Use e.g. 2026-01-31T17:00.');
     if (at <= this.now()) throw new Error('That time has already passed.');
-    const reminder = { id: nanoid(8), text, at, repeat };
+    const reminder = { id: nanoid(8), text, at, repeat, ...(timer && { timer }) };
     this.change((s) => s.reminders.push(reminder));
     return reminder;
   }
@@ -145,7 +146,7 @@ export class Planner {
       });
       const due = new Date(r.repeat === 'none' ? r.at : now).toLocaleString('en-IN', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
       void this.bus.emit('alert', {
-        id: nanoid(8), kind: 'reminder', title: 'Reminder', body: late ? `${r.text} (was due ${due})` : r.text,
+        id: nanoid(8), kind: 'reminder', title: r.timer ? 'Time is up' : 'Reminder', body: late ? `${r.text} (was due ${due})` : r.text,
       });
     }
 
@@ -262,7 +263,7 @@ export function buildPlannerTools(planner: Planner): AnyToolDefinition[] {
   return [
     defineTool({
       name: 'reminder_set',
-      description: 'Remind the user at a time, or after some minutes (a timer). It only alerts them. Give either `at` or `inMinutes`.',
+      description: 'Remind the user at a time, or after some minutes. It only alerts them. Give either `at` or `inMinutes`. For cooking, focus and other countdowns set `timer`, which shows it counting down on screen; several can run at once.',
       tags: ['planner'],
       effect: 'friday',
       input: z.object({
@@ -270,11 +271,12 @@ export function buildPlannerTools(planner: Planner): AnyToolDefinition[] {
         at: z.string().optional().describe('Local date and time without a time zone, e.g. 2026-01-31T17:00'),
         inMinutes: z.number().positive().max(60 * 24 * 365).optional(),
         repeat: z.enum(['none', 'daily', 'weekdays', 'weekly']).optional(),
+        timer: z.boolean().optional(),
       }),
-      run: async ({ text, at, inMinutes, repeat }) => {
+      run: async ({ text, at, inMinutes, repeat, timer }) => {
         if (!at && !inMinutes) throw new Error('Say when.');
         const time = inMinutes ? Date.now() + inMinutes * 60_000 : new Date(at!).getTime();
-        const r = planner.remind(text, time, repeat);
+        const r = planner.remind(text, time, repeat, timer);
         return { id: r.id, text, when: new Date(r.at).toLocaleString('en-IN', { dateStyle: 'full', timeStyle: 'short' }) };
       },
     }),

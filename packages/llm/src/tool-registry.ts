@@ -113,7 +113,7 @@ export class ToolRegistry {
     if (!parsed.success) {
       return {
         ok: false,
-        error: `Invalid input: ${parsed.error.issues.map((i: { message: string }) => i.message).join('; ')}`,
+        error: `Invalid input: ${parsed.error.issues.slice(0, 5).map((i: { path: PropertyKey[]; message: string }) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
       };
     }
     try {
@@ -141,6 +141,12 @@ export class ToolRegistry {
  * union, and nullable. Not a general-purpose converter.
  */
 export function zodToJsonSchema(schema: ZodTypeAny): Record<string, unknown> {
+  const out = convert(schema);
+  const { description } = schema;
+  return description && !out.description ? { ...out, description } : out;
+}
+
+function convert(schema: ZodTypeAny): Record<string, unknown> {
   const def = (schema as any)._def;
   const typeName: string = def?.typeName;
 
@@ -159,9 +165,7 @@ export function zodToJsonSchema(schema: ZodTypeAny): Record<string, unknown> {
       return out;
     }
     case 'ZodString': {
-      const out: Record<string, unknown> = { type: 'string' };
-      if (def.description) out.description = def.description;
-      return out;
+      return { type: 'string' };
     }
     case 'ZodNumber':
       return { type: 'number' };
@@ -178,6 +182,8 @@ export function zodToJsonSchema(schema: ZodTypeAny): Record<string, unknown> {
     case 'ZodNullable':
       return zodToJsonSchema(def.innerType);
     case 'ZodUnion':
+      return { anyOf: (def.options as ZodTypeAny[]).map(zodToJsonSchema) };
+    case 'ZodDiscriminatedUnion':
       return { anyOf: (def.options as ZodTypeAny[]).map(zodToJsonSchema) };
     case 'ZodRecord':
       return { type: 'object', additionalProperties: zodToJsonSchema(def.valueType) };

@@ -1,17 +1,29 @@
 import { create } from 'zustand';
 import type {
   Alert,
+  Canvas,
   FridayPhase,
   PermissionAsk,
   PermissionStatus,
+  PhoneStatus,
+  SkillInfo,
   ToolCallSummary,
   UpcomingItem,
 } from '@friday/shared';
 import type { Activity } from './activity';
+import type { Ambience } from './ambience';
+
+export interface MadeFile {
+  name: string;
+  mime: string;
+  base64: string;
+  bytes: number;
+}
 
 export interface UICard {
   id: string;
-  kind: 'card' | 'list' | 'image' | 'draft' | 'report';
+  kind: 'card' | 'list' | 'image' | 'draft' | 'report' | 'canvas' | 'file';
+  file?: MadeFile;
   to?: string;
   subject?: string;
   sources?: Array<{ title: string; url: string }>;
@@ -48,7 +60,7 @@ export interface Settings {
   handsFree: boolean;
 }
 
-export type PopupName = 'help' | 'data' | 'upcoming' | 'meeting';
+export type PopupName = 'help' | 'data' | 'upcoming' | 'meeting' | 'phone';
 
 /** What the interface shows; derived from the phase, the link and the voice. */
 export type Mode = 'offline' | 'idle' | 'listening' | 'thinking' | 'working' | 'speaking' | 'error';
@@ -98,6 +110,19 @@ export interface FridayUIState {
   meeting: { startedAt: number | null; text: string };
   research: string | null;
   openCard: string | null;
+  canvas: Canvas | null;
+  /** The canvas also covers the side panels. */
+  canvasWide: boolean;
+  skills: SkillInfo[];
+  skill: { name: string; title: string; talks: boolean } | null;
+  /** The microphone stays open for this skill; only a click turns it on. */
+  openMic: boolean;
+  ambience: Ambience;
+  file: MadeFile | null;
+  phone: PhoneStatus | null;
+  device: 'computer' | 'phone';
+  /** Why another service is listening than usual. */
+  listeningProblem: string | null;
   /** `follow-up`: whatever is said next is for Friday, no name needed. */
   handsFree: 'off' | 'loading' | 'on' | 'follow-up';
   availableTools: Array<{ name: string; description: string }>;
@@ -144,6 +169,16 @@ export const useFridayStore = create<FridayUIState>((set) => ({
   meeting: { startedAt: null, text: '' },
   research: null,
   openCard: null,
+  canvas: null,
+  canvasWide: false,
+  skills: [],
+  skill: null,
+  openMic: false,
+  ambience: 'off',
+  file: null,
+  phone: null,
+  device: 'computer',
+  listeningProblem: null,
   handsFree: 'off',
   availableTools: [],
   memoryAvailable: null,
@@ -172,7 +207,7 @@ export const useFridayStore = create<FridayUIState>((set) => ({
     }),
   pushSystem: (system) =>
     set({ system }),
-  pushCard: (c) => set((s) => ({ cards: [...s.cards.slice(-8), c] })),
+  pushCard: (c) => set((s) => ({ cards: [...s.cards.filter((x) => x.id !== c.id).slice(-8), c] })),
   clearCards: (id) => set((s) => ({ cards: id ? s.cards.filter((c) => c.id !== id) : [] })),
   toggle: (key) =>
     set((s) => {
@@ -183,7 +218,7 @@ export const useFridayStore = create<FridayUIState>((set) => ({
       return { settings };
     }),
   reset: () =>
-    set({ partial: '', messages: [], tools: [], cards: [], lastError: null, hint: null }),
+    set({ partial: '', messages: [], tools: [], cards: [], lastError: null, hint: null, canvas: null, file: null }),
 }));
 
 type ModeInputs = Pick<FridayUIState, 'connected' | 'phase' | 'speaking' | 'lastError'>;

@@ -13,6 +13,33 @@
  * a configured `voiceURI` if it matches one the OS provides.
  */
 
+/** Begin speaking at the first natural pause instead of waiting for a whole long sentence. */
+const FIRST_CLAUSE = /^([\s\S]{35,}?[,;–—])\s+/;
+
+const SCRIPTS: Array<[RegExp, string]> = [
+  [/[\u0900-\u097f]/, 'hi'], [/[\u0980-\u09ff]/, 'bn'], [/[\u0a00-\u0a7f]/, 'pa'], [/[\u0a80-\u0aff]/, 'gu'],
+  [/[\u0b80-\u0bff]/, 'ta'], [/[\u0c00-\u0c7f]/, 'te'], [/[\u0c80-\u0cff]/, 'kn'], [/[\u0d00-\u0d7f]/, 'ml'],
+  [/[\u3040-\u30ff]/, 'ja'], [/[\uac00-\ud7af]/, 'ko'], [/[\u4e00-\u9fff]/, 'zh'], [/[\u0600-\u06ff]/, 'ar'],
+  [/[\u0400-\u04ff]/, 'ru'], [/[\u0370-\u03ff]/, 'el'], [/[\u0e00-\u0e7f]/, 'th'],
+];
+const WORDS: Array<[string, RegExp]> = [
+  ['es', /\b(el|los|las|una|está|qué|por|para|dónde|gracias|usted|muy|pero|cómo)\b/gi],
+  ['fr', /\b(le|les|une|est|vous|je|nous|merci|où|avec|pour|très|mais|c'est)\b/gi],
+  ['de', /\b(der|die|das|und|ist|ich|nicht|sie|wie|danke|bitte|ein|eine|mit)\b/gi],
+  ['it', /\b(il|gli|una|è|sono|grazie|dove|per|molto|che|come|questo)\b/gi],
+  ['pt', /\b(os|uma|está|você|não|obrigado|obrigada|onde|para|muito|mas)\b/gi],
+];
+const ENGLISH = /\b(the|is|are|and|you|of|to|it|this|that|with|for|your|in)\b/i;
+
+/** Null means English, or too little to tell. */
+export function languageOf(text: string): string | null {
+  const script = SCRIPTS.find(([re]) => re.test(text));
+  if (script) return script[1];
+  if (ENGLISH.test(text)) return null;
+  const found = WORDS.map(([lang, re]) => ({ lang, hits: text.match(re)?.length ?? 0 })).sort((a, b) => b.hits - a.hits)[0];
+  return found.hits >= 2 ? found.lang : null;
+}
+
 export interface BrowserTTSOptions {
   /** Exact voice URI (from `speechSynthesis.getVoices()`). If unset/unmatched, picks a default English voice. */
   voiceURI?: string;
@@ -35,6 +62,8 @@ export class BrowserTTS {
   private pending = new Set<SpeechSynthesisUtterance>();
   private speaking = false;
   private cancelled = false;
+  /** Something of this answer has been spoken. */
+  private started = false;
 
   static isSupported(): boolean {
     return typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
@@ -69,10 +98,19 @@ export class BrowserTTS {
     this.voice = preferred ?? null;
   }
 
-  /** An English voice skips Hindi letters, so use a Hindi one for them if there is one. */
+  /** A voice reads other languages badly or not at all, so use one that fits the text. */
   private voiceFor(text: string): SpeechSynthesisVoice | null {
-    if (!/[\u0900-\u097f]/.test(text)) return this.voice;
-    return this.synth.getVoices().find((v) => /^hi/i.test(v.lang)) ?? this.voice;
+    const lang = languageOf(text);
+    if (!lang) return this.voice;
+    const fitting = this.synth.getVoices().filter((v) => v.lang.toLowerCase().startsWith(lang));
+    return fitting.find((v) => /natural|online/i.test(v.name)) ?? fitting[0] ?? this.voice;
+  }
+
+  /** Pause or continue without losing anything. */
+  hold(on: boolean): void {
+    if (this.pending.size === 0) return;
+    if (on) this.synth.pause();
+    else this.synth.resume();
   }
 
   /**
@@ -90,7 +128,7 @@ export class BrowserTTS {
     // Match the leading sentence + its trailing whitespace.
     const re = /^([\s\S]*?[\.!\?:\n।])\s+/;
     while (true) {
-      const m = this.buffer.match(re);
+      const m = this.buffer.match(re) ?? (this.started ? null : this.buffer.match(FIRST_CLAUSE));
       if (!m) break;
       const sentence = (m[1] ?? '').trim();
       this.buffer = this.buffer.slice(m[0].length);
@@ -103,13 +141,17 @@ export class BrowserTTS {
     const tail = this.buffer.trim();
     this.buffer = '';
     if (tail) this.utter(tail);
+    this.started = false;
   }
 
   /** Hard interrupt — cancels current utterance + clears the queue. */
   cancel(): void {
     this.cancelled = true;
     this.buffer = '';
+    this.started = false;
     try {
+      // A paused queue would stay paused for the next answer.
+      this.synth.resume();
       this.synth.cancel();
     } catch {}
     this.pending.clear();
@@ -133,7 +175,10 @@ export class BrowserTTS {
 
   private utter(text: string): void {
     if (this.cancelled) return;
-    const u = new SpeechSynthesisUtterance(text);
+    this.started = true;
+    const words = text.replace(/[*_#`~]+/g, '').trim();
+    if (!words) return;
+    const u = new SpeechSynthesisUtterance(words);
     const voice = this.voiceFor(text);
     if (voice) {
       u.voice = voice;

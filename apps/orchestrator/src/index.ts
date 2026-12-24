@@ -39,6 +39,7 @@ import {
 } from '@friday/memory';
 import { PermissionGate, Planner, buildFridayTools, type UIEventMap } from '@friday/tools';
 import { MeetingRecorder } from './meeting.js';
+import { PhoneLink } from './phone-link.js';
 import { WakeWordDetector } from './wake-word.js';
 import { createVoice } from './voice.js';
 import { FridayStateMachine } from './state-machine.js';
@@ -116,7 +117,8 @@ async function main() {
   const pipelineBus = new EventBus<PipelineEvents>();
   const list = (value: string, separator: RegExp) => value.split(separator).map((v) => v.trim()).filter(Boolean);
   const planner = new Planner(join(dataDir, 'planner.json'));
-  const { registry, meetings, researcher, ready } = buildFridayTools({
+  const { registry, meetings, researcher, canvas, skills, ready } = buildFridayTools({
+    skillDirs: [resolve(dirname(fileURLToPath(import.meta.url)), '../../../skills'), join(dataDir, 'skills')],
     dataDir,
     gate,
     planner,
@@ -136,6 +138,7 @@ async function main() {
         password: cfg.EMAIL_PASSWORD,
       },
       tavilyKey: cfg.TAVILY_API_KEY,
+      pictures: { apiKey: cfg.OPENAI_API_KEY, model: cfg.FRIDAY_IMAGE_MODEL },
     },
   });
   const meeting = new MeetingRecorder({
@@ -164,10 +167,18 @@ async function main() {
     summariser,
     llm,
     router,
+    canvas,
+    skills,
     createStt: voice.createStt,
     createTts: voice.createTts,
     maxTokens: cfg.FRIDAY_MAX_TOKENS,
   });
+
+  const phone = new PhoneLink(
+    join(dataDir, 'phone.json'),
+    cfg.FRIDAY_PHONE_PORT,
+    resolve(dirname(fileURLToPath(import.meta.url)), '../../renderer'),
+  );
 
   // WS server.
   const ws = new WSServer({
@@ -184,17 +195,25 @@ async function main() {
     ready,
     planner,
     researcher,
+    canvas,
+    skills,
+    phone,
     meeting,
     wakeWord: new WakeWordDetector(modelDir),
     tools: registry.list().map(({ name, description }) => ({ name, description })),
   });
-  gate.canAsk = () => ws.hasClient;
+  gate.canAsk = () => ws.hasComputer;
+  voice.onListeningChange = (stt, problem) => ws.listeningChanged(stt, problem);
   planner.canDeliver = () => ws.hasClient;
   await ws.start();
   planner.start();
+  skills.watch();
+  void phone.resume();
 
   lifecycle.register(async () => {
     planner.stop();
+    skills.stopWatching();
+    phone.turnOff(false);
     researcher?.stop();
     await pipeline.shutdown();
     await llm.close?.();

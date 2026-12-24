@@ -32,6 +32,23 @@ const TOOL_LABELS: Record<string, string> = {
   draft_show: 'Write a draft',
   practice_record: 'Note your answer',
   practice_progress: 'Check your progress',
+  canvas_show: 'Draw on the canvas',
+  canvas_edit: 'Change the canvas',
+  canvas_close: 'Close the canvas',
+  money_calculate: 'Work out the money',
+  run_code: 'Run a small program',
+  file_make: 'Make a file',
+  market_price: 'Look up a price',
+  currency_convert: 'Convert money',
+  air_quality: 'Check the air quality',
+  cricket_scores: 'Get the cricket scores',
+  read_link: 'Read the link',
+  picture_create: 'Create a picture',
+  course_plan: 'Save your course',
+  course_progress: 'Check your courses',
+  course_lesson_done: 'Mark the lesson done',
+  skill_open: 'Get ready for this',
+  skill_close: 'Finish up',
 };
 
 export function toolLabel(name: string): string {
@@ -109,6 +126,8 @@ export function describeToolInput(name: string, preview: string): string {
     case 'watch_page':
     case 'ui_show_image':
       return input?.url ?? '';
+    case 'canvas_show':
+    case 'file_make':
     case 'draft_show':
     case 'ui_show_card':
     case 'ui_show_list':
@@ -144,6 +163,17 @@ export function describeToolOutput(name: string, preview: string): string {
       return `${count(output.matches, 'passage')} in ${count([...new Set((output.matches ?? []).map((m: any) => m.path))], 'file')}`;
     case 'briefing':
       return 'Everything collected';
+    case 'canvas_show':
+    case 'canvas_edit':
+      return output.notes?.length ? output.notes.join('. ') : 'On the canvas';
+    case 'money_calculate':
+      return output.result ?? 'Done';
+    case 'run_code':
+      return [output.output, output.value !== undefined && `= ${plain(output.value)}`].filter(Boolean).join(' ') || 'Done';
+    case 'file_make':
+      return 'Ready to download';
+    case 'skill_open':
+      return output.skill ?? 'Done';
     default:
       if (name.startsWith('ui_')) return 'On your display';
       return plain(output) || 'Done';

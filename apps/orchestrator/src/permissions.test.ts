@@ -208,7 +208,7 @@ describe('personal data does not leave through the web', () => {
 describe('read-only lock', () => {
   const settings = {
     city: '', folders: [] as string[], projects: [] as string[], calendars: ['https://cal.example/x.ics'],
-    email: { host: 'mail.example', port: 993, user: 'u', password: 'p' }, tavilyKey: '',
+    email: { host: 'mail.example', port: 993, user: 'u', password: 'p' }, tavilyKey: '', pictures: { apiKey: '', model: '' },
   };
 
   it('refuses tools that would act outside Friday', () => {
@@ -223,7 +223,7 @@ describe('read-only lock', () => {
     const planner = new Planner(join(dir, 'planner.json'));
     const embed = vi.fn(async () => [[1]]);
     const { registry } = buildFridayTools({
-      dataDir: dir, gate, planner, uiBus: new EventBus(), captureScreen: async () => 'x',
+      dataDir: dir, gate, planner, uiBus: new EventBus(), skillDirs: [], captureScreen: async () => 'x',
       store: guardStore(new LocalMemoryStore(join(dir, 'm.json'), embed), () => gate.assert('memory')),
       llm: { complete: async () => '' },
       settings: { ...settings, folders: [dir], projects: [dir] },
@@ -319,6 +319,7 @@ describe('web safety', () => {
       host: '127.0.0.1', port: 0, allowedOrigins: ['http://localhost:5174'], gate, ready: new Set<Scope>(),
       planner: new Planner(join(dir, 'p.json')), researcher: null, meeting: { bus, status: { startedAt: null, text: '' }, active: false },
       state: { bus, sessionId: 's', snapshot: () => ({}) }, uiBus: bus, pipelineBus: bus, tools: [],
+      canvas: { current: null }, skills: { bus: new EventBus(), skills: [], status: null }, phone: { bus: new EventBus(), status: {} },
       pipeline: { memoryAvailable: true, bus }, llm: { name: 'x', model: 'm' }, voice: { stt: 'x', tts: null },
     } as any);
     await server.start();

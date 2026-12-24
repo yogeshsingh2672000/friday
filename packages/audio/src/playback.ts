@@ -19,6 +19,7 @@ export class PCMPlayback {
   private nextStartTime = 0;
   private active = false;
   private scheduled: AudioBufferSourceNode[] = [];
+  private held = false;
   private levelInterval: ReturnType<typeof setInterval> | null = null;
   private readonly sampleRate: number;
 
@@ -44,7 +45,7 @@ export class PCMPlayback {
     if (!this.active || !this.ctx || !this.gain) return;
     if (frame.length === 0) return;
     // Created before the first click, a context starts out suspended.
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    if (this.ctx.state === 'suspended' && !this.held) void this.ctx.resume();
 
     const float = int16ToFloat32(frame);
     const buf = this.ctx.createBuffer(1, float.length, this.sampleRate);
@@ -68,12 +69,21 @@ export class PCMPlayback {
     };
   }
 
+  /** Pause without losing what is queued, or go on. */
+  hold(on: boolean): void {
+    if (!this.ctx || this.scheduled.length === 0) return;
+    this.held = on;
+    void (on ? this.ctx.suspend() : this.ctx.resume());
+  }
+
   /**
    * Stop all playback immediately and clear the schedule. Ramps gain to zero
    * over 8ms to avoid clicks, then resets gain.
    */
   interrupt(): void {
     if (!this.active || !this.ctx || !this.gain) return;
+    if (this.held) void this.ctx.resume();
+    this.held = false;
     const now = this.ctx.currentTime;
     try {
       this.gain.gain.cancelScheduledValues(now);

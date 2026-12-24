@@ -16,7 +16,8 @@ import {
 } from '@friday/shared';
 import type { Pipeline, PipelineEvents } from './pipeline.js';
 import type { FridayStateMachine } from './state-machine.js';
-import type { PermissionGate, Planner, Researcher, UIEventMap } from '@friday/tools';
+import type { CanvasStore, PermissionGate, Planner, Researcher, SkillBook, UIEventMap } from '@friday/tools';
+import type { PhoneLink } from './phone-link.js';
 import type { MeetingRecorder } from './meeting.js';
 import type { WakeWordDetector } from './wake-word.js';
 import { createStatsSampler } from './system-stats.js';
@@ -45,18 +46,24 @@ export interface WSServerOptions {
   researcher: Researcher | null;
   meeting: MeetingRecorder;
   wakeWord: WakeWordDetector;
+  canvas: CanvasStore;
+  skills: SkillBook;
+  phone: PhoneLink;
   /** Shown in the renderer's list of abilities. */
   tools: Array<{ name: string; description: string }>;
 }
 
 /**
- * WebSocket server that hosts ONE active client at a time (the Electron
- * renderer). Subscribes to pipeline + state events and forwards them down.
- * Inbound client messages drive the pipeline.
+ * WebSocket server for the browser page, and for a paired phone. ONE device
+ * owns the conversation at a time: whichever started the last turn. Turn events
+ * go only there; alerts and settings go to all.
  */
 export class WSServer {
   private wss: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
+  private phones = new WeakSet<WebSocket>();
+  private muted = new WeakSet<WebSocket>();
+  private owner: WebSocket | null = null;
   private subs: Array<{ unsubscribe(): void }> = [];
   private screenRequests = new Map<string, (jpegBase64: string | null) => void>();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
@@ -77,6 +84,10 @@ export class WSServer {
       },
     });
     this.wss.on('connection', (ws) => this.handleConnection(ws));
+    this.opts.phone.onConnect = (ws) => {
+      this.phones.add(ws);
+      this.handleConnection(ws);
+    };
     this.wss.on('error', (err) => log.error({ err }, 'wss error'));
 
     // Wait for listening, but reject on bind error (e.g. EADDRINUSE) so the
@@ -121,9 +132,45 @@ export class WSServer {
 
   broadcast(ev: ServerToClient): void {
     const data = encodeEvent(ev);
-    for (const ws of this.clients) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+    for (const ws of this.clients) this.sendTo(ws, data);
+  }
+
+  private toOwner(ev: ServerToClient): void {
+    this.sendTo(this.owner, encodeEvent(ev));
+  }
+
+  private sendTo(ws: WebSocket | null, data: string): void {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(data);
+  }
+
+  /** A turn starts on this device, so it gets the answer. */
+  private own(ws: WebSocket): void {
+    if (this.owner !== ws) {
+      this.toOwner({ type: 'server.phase', phase: 'idle', turnId: null });
+      this.owner = ws;
     }
+    this.opts.pipeline.voiceEnabled = !this.muted.has(ws);
+  }
+
+  /** Someone at the computer, who can click "Allow". */
+  get hasComputer(): boolean {
+    return [...this.clients].some((ws) => !this.phones.has(ws));
+  }
+
+  private get skillList(): ServerToClient {
+    const skills = this.opts.skills.skills.map(({ name, title, example, icon }) => ({ name, title, example, icon }));
+    return { type: 'server.skills', skills };
+  }
+
+  /** The address, code and paired phones are shown only at the computer. */
+  private sendPhone(): void {
+    const data = encodeEvent({ type: 'server.phone', phone: this.opts.phone.status });
+    for (const ws of this.clients) if (!this.phones.has(ws)) this.sendTo(ws, data);
+  }
+
+  listeningChanged(stt: string, problem: string | null): void {
+    this.opts.voice.stt = stt;
+    this.broadcast({ type: 'server.listening', stt, problem });
   }
 
   get hasClient(): boolean {
@@ -132,7 +179,7 @@ export class WSServer {
 
   /** Ask the page for a picture of whatever the user picks. */
   captureScreen(): Promise<string> {
-    if (!this.hasClient) return Promise.reject(new Error('Friday is not open in a browser.'));
+    if (!this.owner || this.phones.has(this.owner)) return Promise.reject(new Error('The screen can only be shared from the computer.'));
     const id = nanoid(16);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => done(null), SCREEN_WAIT_MS);
@@ -143,7 +190,7 @@ export class WSServer {
         else reject(new Error('The user did not share their screen.'));
       };
       this.screenRequests.set(id, done);
-      this.broadcast({ type: 'server.screen.request', id });
+      this.toOwner({ type: 'server.screen.request', id });
     });
   }
 
@@ -165,8 +212,11 @@ export class WSServer {
   }
 
   private wireEvents() {
-    const { gate, planner, meeting, researcher } = this.opts;
+    const { gate, planner, meeting, researcher, skills, phone } = this.opts;
     this.subs.push(
+      skills.bus.on('changed', ({ active }) => this.broadcast({ type: 'server.skill', active })),
+      skills.bus.on('list', () => this.broadcast(this.skillList)),
+      phone.bus.on('changed', () => this.sendPhone()),
       gate.bus.on('ask', (ask) => this.broadcast({ type: 'server.permission.ask', ask })),
       gate.bus.on('closed', ({ id }) => this.broadcast({ type: 'server.permission.closed', id })),
       gate.bus.on('changed', () =>
@@ -193,57 +243,57 @@ export class WSServer {
     const { state, pipelineBus, uiBus } = this.opts;
 
     this.subs.push(
-      state.bus.on('state', (s) => this.broadcast({ type: 'server.state', state: s })),
+      state.bus.on('state', (s) => this.toOwner({ type: 'server.state', state: s })),
       state.bus.on('phase', ({ phase, turnId }) =>
-        this.broadcast({ type: 'server.phase', phase, turnId }),
+        this.toOwner({ type: 'server.phase', phase, turnId }),
       ),
     );
 
     this.subs.push(
       pipelineBus.on('stt.partial', ({ turnId, text }) =>
-        this.broadcast({
+        this.toOwner({
           type: 'server.transcript',
           turnId,
           segment: { text, isFinal: false, confidence: 0, startMs: 0, endMs: 0 },
         }),
       ),
       pipelineBus.on('stt.final', ({ turnId, text }) =>
-        this.broadcast({
+        this.toOwner({
           type: 'server.transcript',
           turnId,
           segment: { text, isFinal: true, confidence: 0, startMs: 0, endMs: 0 },
         }),
       ),
       pipelineBus.on('assistant.delta', ({ turnId, text }) =>
-        this.broadcast({ type: 'server.assistant.delta', text, turnId }),
+        this.toOwner({ type: 'server.assistant.delta', text, turnId }),
       ),
       pipelineBus.on('assistant.done', ({ turnId, text }) =>
-        this.broadcast({ type: 'server.assistant.message', text, turnId }),
+        this.toOwner({ type: 'server.assistant.message', text, turnId }),
       ),
       pipelineBus.on('tool.update', ({ turnId, tool }) =>
-        this.broadcast({ type: 'server.tool.update', tool, turnId }),
+        this.toOwner({ type: 'server.tool.update', tool, turnId }),
       ),
       pipelineBus.on('turn.step', ({ turnId, step }) =>
-        this.broadcast({ type: 'server.step', turnId, step }),
+        this.toOwner({ type: 'server.step', turnId, step }),
       ),
       pipelineBus.on('memory.status', ({ available }) =>
-        this.broadcast({ type: 'server.memory', available }),
+        this.toOwner({ type: 'server.memory', available }),
       ),
       pipelineBus.on('tts.start', ({ turnId, sampleRate }) =>
-        this.broadcast({ type: 'server.tts.start', turnId, sampleRate, mime: 'audio/pcm' }),
+        this.toOwner({ type: 'server.tts.start', turnId, sampleRate, mime: 'audio/pcm' }),
       ),
       pipelineBus.on('tts.frame', ({ turnId, pcm }) => {
         const b64 = int16ToBase64(pcm);
-        this.broadcast({ type: 'server.tts.frame', turnId, pcmBase64: b64, seq: 0 });
+        this.toOwner({ type: 'server.tts.frame', turnId, pcmBase64: b64, seq: 0 });
       }),
       pipelineBus.on('tts.end', ({ turnId }) =>
-        this.broadcast({ type: 'server.tts.end', turnId }),
+        this.toOwner({ type: 'server.tts.end', turnId }),
       ),
       pipelineBus.on('tts.failed', ({ turnId, reason }) =>
-        this.broadcast({ type: 'server.tts.failed', turnId, reason }),
+        this.toOwner({ type: 'server.tts.failed', turnId, reason }),
       ),
       pipelineBus.on('pipeline.error', ({ error, recoverable }) =>
-        this.broadcast({ type: 'server.error', message: error.message, recoverable }),
+        this.toOwner({ type: 'server.error', message: error.message, recoverable }),
       ),
     );
 
@@ -253,8 +303,8 @@ export class WSServer {
     // forward them as discrete events for the renderer to surface.
     this.subs.push(
       uiBus.onAny((name, payload) => {
-        const data = JSON.stringify({ type: 'ui.event', name, payload });
-        for (const ws of this.clients) if (ws.readyState === WebSocket.OPEN) ws.send(data);
+        // Files and pictures can be large; only the device in use needs them.
+        this.sendTo(this.owner, JSON.stringify({ type: 'ui.event', name, payload }));
       }),
     );
   }
@@ -263,6 +313,7 @@ export class WSServer {
     const clientId = nanoid(8);
     log.info({ clientId }, 'client connected');
     this.clients.add(ws);
+    if (this.owner?.readyState !== WebSocket.OPEN) this.own(ws);
 
     const hello: ServerToClient = {
       type: 'server.hello',
@@ -270,6 +321,7 @@ export class WSServer {
       serverTime: Date.now(),
       llm: this.opts.llm,
       voice: this.opts.voice,
+      device: this.phones.has(ws) ? 'phone' : 'computer',
       tools: this.opts.tools,
       memory: this.opts.pipeline.memoryAvailable,
     };
@@ -279,6 +331,12 @@ export class WSServer {
     ws.send(encodeEvent({ type: 'server.permissions', permissions: this.permissions }));
     ws.send(encodeEvent({ type: 'server.upcoming', items: this.opts.planner.upcoming }));
     ws.send(encodeEvent({ type: 'server.meeting', ...this.opts.meeting.status }));
+    ws.send(encodeEvent(this.skillList));
+    ws.send(encodeEvent({ type: 'server.skill', active: this.opts.skills.status }));
+    if (this.opts.canvas.current && this.owner === ws) {
+      ws.send(JSON.stringify({ type: 'ui.event', name: 'ui.canvas', payload: { canvas: this.opts.canvas.current } }));
+    }
+    if (!this.phones.has(ws)) ws.send(encodeEvent({ type: 'server.phone', phone: this.opts.phone.status }));
     for (const ask of this.opts.gate.open) ws.send(encodeEvent({ type: 'server.permission.ask', ask }));
 
     ws.on('message', async (raw) => {
@@ -292,6 +350,11 @@ export class WSServer {
 
     ws.on('close', () => {
       this.clients.delete(ws);
+      if (this.owner === ws) {
+        this.owner = null;
+        const next = [...this.clients].at(-1);
+        if (next) this.own(next);
+      }
       // The microphone went with the page, so there is nothing left to write down.
       if (!this.hasClient && this.opts.meeting.active) void this.opts.meeting.stop();
       log.info({ clientId }, 'client disconnected');
@@ -301,6 +364,7 @@ export class WSServer {
   }
 
   private async handleClientMessage(ws: WebSocket, msg: ClientToServer): Promise<void> {
+    const phone = this.phones.has(ws);
     switch (msg.type) {
       case 'client.hello':
         log.debug({ caps: msg.capabilities }, 'client hello');
@@ -310,6 +374,8 @@ export class WSServer {
         break;
       case 'client.wake':
         log.info({ keyword: msg.keyword }, 'wake fired');
+        this.own(ws);
+        this.opts.pipeline.expectTurn();
         // If we're speaking, treat wake as interrupt + immediate new turn.
         if (this.opts.state.phase === 'speaking' || this.opts.state.phase === 'thinking') {
           await this.opts.pipeline.interrupt('wake');
@@ -317,25 +383,30 @@ export class WSServer {
         await this.opts.pipeline.beginTurn();
         break;
       case 'client.audio.start':
+        this.own(ws);
         if (!this.opts.pipeline.currentTurn) {
           // Tolerate: client sent audio without prior wake (manual button).
           await this.opts.pipeline.beginTurn();
         }
         break;
       case 'client.audio.frame': {
+        if (this.owner !== ws) break;
         const frame = base64ToInt16(msg.pcmBase64);
         this.opts.pipeline.pushAudio(frame);
         break;
       }
       case 'client.audio.end':
+        if (this.owner !== ws) break;
         await this.opts.pipeline.finishAudio();
         break;
       case 'client.interrupt':
+        if (this.owner !== ws) break;
         await this.opts.pipeline.interrupt(msg.reason === 'wake' ? 'wake' : msg.reason);
         break;
       case 'client.text': {
         // Manual text input (no audio path).
         log.info({ chars: msg.text.length }, 'client.text received');
+        this.own(ws);
         if (this.opts.pipeline.currentTurn) {
           await this.opts.pipeline.interrupt('manual');
         }
@@ -351,10 +422,11 @@ export class WSServer {
         // Renderer confirms playback drained — no-op server-side for now.
         break;
       case 'client.permission.answer':
-        this.opts.gate.answer(msg.id, msg.allow);
+        // A phone can be lying around, and its connection is easier to imitate.
+        if (!phone || !msg.allow) this.opts.gate.answer(msg.id, msg.allow);
         break;
       case 'client.permission.set':
-        this.opts.gate.set(msg.scope, msg.allow === true);
+        if (!phone || msg.allow !== true) this.opts.gate.set(msg.scope, msg.allow === true);
         break;
       case 'client.upcoming.cancel':
         this.opts.planner.cancel(msg.id);
@@ -377,7 +449,7 @@ export class WSServer {
         );
         break;
       case 'client.meeting.start':
-        await this.opts.meeting.start();
+        if (!phone) await this.opts.meeting.start();
         break;
       case 'client.meeting.audio':
         this.opts.meeting.push(base64ToInt16(msg.pcmBase64));
@@ -386,11 +458,31 @@ export class WSServer {
         await this.opts.meeting.stop();
         break;
       case 'client.voice':
-        this.opts.pipeline.voiceEnabled = msg.enabled;
+        if (msg.enabled) this.muted.delete(ws);
+        else this.muted.add(ws);
+        if (this.owner === ws) this.opts.pipeline.voiceEnabled = msg.enabled;
         break;
+      case 'client.canvas':
+        if (msg.open === null) this.opts.canvas.close();
+        else this.opts.canvas.open(msg.open);
+        break;
+      case 'client.skill.stop':
+        this.opts.skills.close();
+        break;
+      case 'client.phone': {
+        if (phone) break;
+        const link = this.opts.phone;
+        if (msg.action === 'on') await link.turnOn();
+        else if (msg.action === 'off') link.turnOff();
+        else if (msg.action === 'code') await link.newCode();
+        else if (msg.action === 'forget') link.forgetDevices();
+        break;
+      }
       case 'client.reset':
         await this.opts.pipeline.interrupt('manual');
         this.opts.pipeline.clearHistory();
+        this.opts.canvas.close();
+        this.opts.skills.close();
         this.opts.state.reset();
         break;
     }

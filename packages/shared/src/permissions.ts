@@ -39,7 +39,22 @@ export interface UpcomingItem {
   title: string;
   /** Next time it fires or checks. */
   at: number;
+  /** Counts down on screen. */
+  timer?: boolean;
   detail?: string;
+}
+
+/** The link to phones on the same network. */
+export interface PhoneStatus {
+  on: boolean;
+  busy: string | null;
+  problem: string | null;
+  url: string | null;
+  /** Picture of the address and code, for the phone's camera. */
+  qr: string | null;
+  code: string | null;
+  codeUntil: number | null;
+  devices: Array<{ name: string; since: number }>;
 }
 
 export interface Alert {

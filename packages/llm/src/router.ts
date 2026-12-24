@@ -32,6 +32,7 @@ export class AgentRouter {
     if (!this.llm.supportsRouting) {
       return { agent: 'orchestrator', reason: 'routing skipped for this provider' };
     }
+    if (isSimple(userText)) return { agent: 'orchestrator', reason: 'short request' };
     try {
       const reply = await this.llm.complete({ system: SYSTEM, prompt: userText, signal });
       const agent = parseAgentId(reply);
@@ -41,6 +42,13 @@ export class AgentRouter {
     }
     return { agent: 'orchestrator', reason: 'fallback' };
   }
+}
+
+const HARD = /\b(analy[sz]e|architect\w*|compare|debug|design|derive|evaluate|explain in detail|in depth|plan|prove|refactor|research|review|strategy|trade-?offs?|forget|remember|did i say)\b/i;
+
+/** Most requests are short and plain. Asking a model who should answer them only costs time. */
+export function isSimple(text: string): boolean {
+  return text.length < 160 && !HARD.test(text);
 }
 
 export function parseAgentId(reply: string): AgentId | null {

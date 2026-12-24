@@ -22,7 +22,7 @@ import {
   type ToolRegistry,
 } from '@friday/llm';
 import type { TTSSession } from '@friday/tts';
-import type { PermissionGate } from '@friday/tools';
+import type { CanvasStore, PermissionGate, SkillBook } from '@friday/tools';
 import { withoutName } from './wake-word.js';
 import { ConversationSummariser, MemoryStore, type SearchHit } from '@friday/memory';
 import type { FridayStateMachine } from './state-machine.js';
@@ -57,7 +57,9 @@ export interface PipelineConfig {
   llm: LLMProvider;
   router: AgentRouter;
   gate: PermissionGate;
-  createStt: () => STTSession;
+  createStt: (opts?: { anyLanguage?: boolean }) => STTSession;
+  canvas?: Pick<CanvasStore, 'context'>;
+  skills?: Pick<SkillBook, 'context' | 'anyLanguage' | 'skills' | 'status'>;
   /** Null when the client speaks replies itself. */
   createTts: (() => TTSSession) | null;
   maxTokens: number;
@@ -72,6 +74,9 @@ interface ActiveTurn {
   partialText: string;
   llmStarted: boolean;
   endpointFired: boolean;
+  /** What was said ended without a space, and a tool ran since. */
+  needsSpace: boolean;
+  said: string;
 }
 
 const MEMORY_RETRY_MS = 60_000;
@@ -89,6 +94,9 @@ export class Pipeline {
   private history: AgentMessage[] = [];
   private active: ActiveTurn | null = null;
   private announcement: TTSSession | null = null;
+
+  /** Sound that arrives while an older turn is still being stopped. */
+  private early: Int16Array[] | null = null;
 
   /** Off while the client has Friday's voice muted, so no speech is paid for. */
   voiceEnabled = true;
@@ -125,7 +133,7 @@ export class Pipeline {
     }
     this.cfg.state.transition('listening', 'turn begin');
 
-    const stt = this.cfg.createStt();
+    const stt = this.cfg.createStt({ anyLanguage: this.cfg.skills?.anyLanguage });
 
     this.active = {
       turnId,
@@ -136,9 +144,14 @@ export class Pipeline {
       partialText: '',
       llmStarted: false,
       endpointFired: false,
+      needsSpace: false,
+      said: '',
     };
 
     if (this.active.tts) this.wireTts(this.active, this.active.tts);
+
+    const early = this.early ?? [];
+    this.early = null;
 
     if (!audio) {
       this.cfg.state.transition('transcribing', 'typed input');
@@ -176,7 +189,9 @@ export class Pipeline {
     });
 
     try {
-      await stt.open(token);
+      const opening = stt.open(token);
+      for (const frame of early) stt.send(frame);
+      await opening;
       // If the turn was cancelled / ended while we were awaiting STT (a fast
       // double-tap of the Wake button is the common case), bail out — the
       // state machine has already moved back to `idle` and a forced
@@ -209,7 +224,16 @@ export class Pipeline {
     return turnId;
   }
 
+  /** Keep sound from now on until `beginTurn` has a session for it. */
+  expectTurn(): void {
+    this.early = [];
+  }
+
   pushAudio(frame: Int16Array): void {
+    if (this.early) {
+      this.early.push(frame);
+      return;
+    }
     if (!this.active) return;
     this.active.stt.send(frame);
   }
@@ -290,9 +314,11 @@ export class Pipeline {
 
     this.cfg.state.transition('thinking', 'llm start');
 
+    const skill = this.cfg.skills?.context(userText) ?? '';
     // Neither depends on the other, so the turn only waits for the slower one.
     const [agentId, memorySnippet] = await Promise.all([
-      this.chooseAgent(turnId, userText, turn.token),
+      // A skill needs the agent that has every tool, so there is nothing to choose.
+      skill ? ('orchestrator' as const) : this.chooseAgent(turnId, userText, turn.token),
       this.recall(turnId, userText),
     ]);
     if (superseded()) return;
@@ -323,7 +349,7 @@ export class Pipeline {
       const stream = this.cfg.llm.run({
         model: agent.model,
         system: buildSystem(agent),
-        context: [this.situation(), memorySnippet].filter(Boolean).join('\n\n'),
+        context: [this.situation(), memorySnippet, this.cfg.canvas?.context(turnId), skill || this.otherSkills()].filter(Boolean).join('\n\n'),
         messages,
         temperature: agent.temperature,
         maxTokens: agent.maxTokens ?? this.cfg.maxTokens,
@@ -387,6 +413,11 @@ export class Pipeline {
       ? ''
       : '\nLong-term memory is locked. memory_recall and memory_remember will ask the user to unlock it.';
     return `Now: ${now} (${zone}).${locked}`;
+  }
+
+  private otherSkills(): string {
+    const names = this.cfg.skills?.skills.map((s) => s.name) ?? [];
+    return names.length ? `Skills you can open with skill_open when one fits: ${names.join(', ')}.` : '';
   }
 
   /** Keep the history short; what is dropped may become long-term memories. */
@@ -540,14 +571,19 @@ export class Pipeline {
   ): Promise<void> {
     if (!this.active || this.active.turnId !== turnId) return;
     switch (ev.type) {
-      case 'text_delta':
-        this.cfg.state.appendAssistantText(ev.text);
-        await this.cfg.bus.emit('assistant.delta', { turnId, text: ev.text });
-        await onTextDelta(ev.text);
+      case 'text_delta': {
+        const text = this.active.needsSpace && !/^\s/.test(ev.text) ? ` ${ev.text}` : ev.text;
+        this.active.needsSpace = false;
+        this.active.said = text;
+        this.cfg.state.appendAssistantText(text);
+        await this.cfg.bus.emit('assistant.delta', { turnId, text });
+        await onTextDelta(text);
         break;
+      }
       case 'tool_start': {
         // Say "let me check" now, not after the tool is done.
         this.active.tts?.flush();
+        this.active.needsSpace = /\S$/.test(this.active.said);
         const summary: ToolCallSummary = { id: ev.id, name: ev.name, status: 'pending' };
         this.cfg.state.upsertToolCall(summary);
         this.cfg.state.transition('tool_calling', 'tool_start');

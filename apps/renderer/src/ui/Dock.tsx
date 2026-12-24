@@ -72,6 +72,7 @@ export function Dock({ controller }: { controller: Controller | null }) {
   const connected = useFridayStore((s) => s.connected);
   const settings = useFridayStore((s) => s.settings);
   const toggle = useFridayStore((s) => s.toggle);
+  const device = useFridayStore((s) => s.device);
   const patch = useFridayStore((s) => s.patch);
 
   return (
@@ -107,7 +108,7 @@ export function Dock({ controller }: { controller: Controller | null }) {
         <Toggle on={settings.sounds} icon="sounds" label="Sound effects" onClick={() => toggle('sounds')} />
         <Toggle on={settings.activity} icon="activity" label="Thought bubble" onClick={() => toggle('activity')} />
         <Toggle on={settings.conversation} icon="chat" label="Conversation" onClick={() => toggle('conversation')} />
-        <MeetingButton controller={controller} />
+        {device === 'computer' && <MeetingButton controller={controller} />}
         <button
           type="button"
           className="icon-btn"

@@ -88,7 +88,7 @@ on `Pipeline` and call it.
 - All `stop()` / `close()` / `cancel()` methods are **idempotent**. Tests rely on this.
 
 ### Single client
-- The WS server hosts **one active client at a time** (the renderer). Don't add multi-client logic without rethinking state ownership.
+- Several pages may be connected (computer, phone), but **one owns the conversation**: the one that started the last turn. Use `toOwner()` for turn events and `broadcast()` only for alerts and settings.
 
 ### Renderer display mode
 - The server goes `idle` when the text is done, while browser speech is still playing. UI code must use `useMode()` / `deriveMode()` from `state-store.ts`, not `phase`, to know what Friday is doing.
@@ -97,6 +97,25 @@ on `Pipeline` and call it.
 ### Thought bubble
 - [`activity.ts`](apps/renderer/src/lib/activity.ts) records one turn's steps from tool, text and `server.step` events. [`ThoughtBubble.tsx`](apps/renderer/src/ui/ThoughtBubble.tsx) shows the current one beside the ball, and all of them when clicked.
 - The "?" list is built from the tools in `server.hello`. A new tool shows up by itself; add it to `ABILITIES` in `Abilities.tsx` for a friendlier entry.
+
+### Canvas
+- [`canvas.ts`](packages/shared/src/canvas.ts) has the block types, [`tools/canvas.ts`](packages/tools/src/canvas.ts) the schema and the store, [`Canvas.tsx`](apps/renderer/src/ui/canvas/Canvas.tsx) draws them. A new block needs all three.
+- The store keeps the scopes a canvas was made from and removes it when a permission ends. Always change it through `CanvasStore.put`.
+- SVG from the model is shown only as an `<img>`, never inserted into the page.
+- Money formulas live in [`money.ts`](packages/shared/src/money.ts), used by both the tool and the sliders. `income_tax` names its year; check the slabs after each Budget.
+
+### Skills
+- [`skills/*.md`](skills/README.md) are instructions only. `SkillBook.context()` picks one from its `triggers` in code, so it costs no model call. Keep triggers specific: "should i" would match half of all questions.
+
+### Code runner
+- [`code-runner.ts`](packages/tools/src/code-runner.ts) runs model-written JavaScript in QuickJS (WebAssembly) in a worker. Never give it a host function that reads files, the network or the environment.
+
+### Interrupting by voice
+- After the question, `AudioBridge` keeps the microphone open but sends nothing; `InterruptionDetector` decides. The browser's voice is not covered by echo cancellation, so it pauses Friday and listens whether the talking goes on.
+- `Pipeline.expectTurn()` keeps the sound that arrives while the old turn is being stopped.
+
+### Phone link
+- [`phone-link.ts`](apps/orchestrator/src/phone-link.ts) serves the built renderer over HTTPS on the local network. Off by default. `WSServer` treats phone sockets as unable to grant permissions; keep that check on the server.
 
 ### Permissions for personal data
 - [`permission-gate.ts`](packages/tools/src/permission-gate.ts) is the only place that decides. `has()` compares `Date.now()` with the stored time of the click: valid for 24 h, not extended by use. Never make this depend on model output, and never add a tool that grants, extends or answers a permission.
@@ -124,6 +143,7 @@ on `Pipeline` and call it.
 
 ### Speech providers
 - [`voice.ts`](apps/orchestrator/src/voice.ts) picks them: Sarvam for both directions when `SARVAM_API_KEY` is set, else Deepgram + ElevenLabs/browser. The pipeline only knows the `STTSession` and `TTSSession` interfaces.
+- When Sarvam cannot listen, `FallbackSTTSession` moves the turn to Deepgram and replays the sound; Sarvam is left alone for 10 minutes.
 - Sarvam TTS has no cancel message: interrupting means closing the socket. Its session opens at the start of the turn (`opensEarly`) so connecting is never felt.
 - `finish()` must wait for the remaining audio; closing after the last text cuts off the last words.
 - [`sarvam-voice.test.ts`](apps/orchestrator/src/sarvam-voice.test.ts) uses a stand-in server. `pnpm check:voice` tests the real one and prints delays (uses a little credit).

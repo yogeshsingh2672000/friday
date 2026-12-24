@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useFridayStore, useMode } from '../lib/state-store';
 import type { Controller } from '../lib/controller';
 import { Abilities } from './Abilities';
+import { Phone } from './Phone';
 import { Upcoming } from './Upcoming';
 import { YourData } from './YourData';
 import { MODE_LABELS } from '../lib/format';
@@ -48,6 +49,7 @@ export function TopBar({ controller }: { controller: Controller | null }) {
         <div className="popovers">
           <Upcoming controller={controller} />
           <YourData controller={controller} />
+          <Phone controller={controller} />
           <Abilities controller={controller} />
         </div>
       </div>

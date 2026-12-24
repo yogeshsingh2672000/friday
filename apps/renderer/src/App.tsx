@@ -9,6 +9,8 @@ import { Caption } from './ui/Caption';
 import { Dock } from './ui/Dock';
 import { CommandPalette } from './ui/CommandPalette';
 import { ThoughtBubble } from './ui/ThoughtBubble';
+import { CanvasView } from './ui/canvas/Canvas';
+import { Chips } from './ui/Chips';
 import { Alerts } from './ui/Alerts';
 import { MeetingBar } from './ui/Meeting';
 import { PermissionPrompt } from './ui/PermissionPrompt';
@@ -22,9 +24,13 @@ import './ui/styles.css';
  * The orchestrator URL. Reads VITE_ORCHESTRATOR_URL if set, otherwise defaults
  * to the local loopback the orchestrator listens on. In a deployment scenario,
  * set VITE_ORCHESTRATOR_URL=wss://your-domain at build time.
+ * A page opened on a phone came from the orchestrator itself, so it connects back there.
  */
+const onThisComputer = ['localhost', '127.0.0.1'].includes(location.hostname);
 const DEFAULT_WS_URL =
-  (import.meta.env.VITE_ORCHESTRATOR_URL as string | undefined) ?? 'ws://127.0.0.1:8787';
+  location.protocol === 'https:' && !onThisComputer
+    ? `wss://${location.host}`
+    : ((import.meta.env.VITE_ORCHESTRATOR_URL as string | undefined) ?? 'ws://127.0.0.1:8787');
 
 export function App() {
   const [controller, setController] = useState<Controller | null>(null);
@@ -34,6 +40,8 @@ export function App() {
   const error = useFridayStore((s) => s.lastError);
   const patch = useFridayStore((s) => s.patch);
   const showConversation = useFridayStore((s) => s.settings.conversation);
+  const hasCanvas = useFridayStore((s) => s.canvas !== null);
+  const wide = useFridayStore((s) => s.canvasWide && s.canvas !== null);
 
   // Bootstrap the WS + audio pipeline. This effect is StrictMode-safe — the
   // cleanup disposes the in-flight Controller so React's intentional double-
@@ -115,6 +123,7 @@ export function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (open.canvasWide) patch({ canvasWide: false });
         controller.interrupt();
         return;
       }
@@ -139,18 +148,20 @@ export function App() {
   }, [controller, patch]);
 
   return (
-    <div className="hud" data-booting={booting} data-conversation={showConversation}>
+    <div className="hud" data-booting={booting} data-conversation={showConversation} data-canvas={hasCanvas} data-wide={wide}>
       <TopBar controller={controller} />
       <aside className="left">
         <SystemPanel />
         <LinkPanel />
-        <DisplayPanel />
+        <DisplayPanel controller={controller} />
       </aside>
       <main>
         <div className="stage">
           <Hologram controller={controller} />
           <ThoughtBubble />
         </div>
+        <CanvasView controller={controller} />
+        <Chips controller={controller} />
         <Caption />
       </main>
       <aside className="right">

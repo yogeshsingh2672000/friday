@@ -38,6 +38,10 @@ Friday is a small, opinionated platform for building a voice-first assistant on 
 - **Persistent memory** — facts worth keeping are saved on this computer and found again by meaning, once you allow it.
 - **Real interruption** — start speaking while Friday is talking and the LLM stream, the speech synth and the audio playback all stop within milliseconds.
 - **Thought bubble**: while Friday works, a small bubble beside the hologram shows the current step and its time, then fades. Click it for every step with its input and result.
+- **Canvas**: tables, charts, maps, timelines, diagrams, drawings and money sliders appear in the middle while Friday talks. Say "remove the second one" to change it. The last few stay in Display.
+- **Skills**: cooking, lessons, an interpreter, travel, shopping, government services, fact checks, decisions, role play, focus, games and more. Each is one text file in [`skills/`](skills/README.md), so you can add your own.
+- **Talk over Friday**: after a spoken question the microphone stays open, on this computer only, so you can interrupt by speaking. With "Keep listening" it stays open for a whole session.
+- **On your phone**: turn it on with the phone button, scan the code, and use Friday from the same Wi-Fi.
 - **"?"** lists what Friday can do, with examples to click.
 - **An interactive hologram**: drag it to spin, click it to talk or stop. It moves with your microphone and with each word Friday speaks, changes colour by state (blue listening, amber thinking and speaking, red on error), and shows running tools. Drawn on a 2D canvas that lowers its own detail if frames run long. The original Three.js scene is still in the repo.
 - **Few requirements** — an LLM provider and a Sarvam or Deepgram key. Everything else is optional.
@@ -55,6 +59,10 @@ Friday asks on screen before it reads anything personal: memory, email, calendar
 - **Read-only.** A tool that would send, buy, change or delete something outside Friday cannot be registered.
 - **Web requests are checked.** After reading personal data, Friday shows you the exact text before it goes into a web search or address.
 
+**The phone link** is off until you turn it on at the computer. A phone needs the 8-digit code from the screen (valid 5 minutes, one phone, 8 tries), is remembered for 30 days, and can be forgotten at any time. The connection is encrypted with a certificate this computer made itself, which is why the phone shows a warning. A phone can never give a permission.
+
+**Place names** on a map go to photon.komoot.io, and the map pictures come from OpenStreetMap.
+
 What Friday reads is sent to the LLM provider you chose, because that is what answers you. Your own reminders, watched pages and practice scores are Friday's notes and need no permission. They are stored unencrypted in `.data/`, with memory and meeting notes, and are ignored by git.
 
 ## What it can do
@@ -71,7 +79,12 @@ What Friday reads is sent to the LLM provider you chose, because that is what an
 | Email | `EMAIL_IMAP_HOST`, `EMAIL_USER`, `EMAIL_PASSWORD` |
 | Look at your screen | You pick the window each time |
 | Meeting notes | The people button. The sound goes to your speech provider |
-| Drafts to copy, quizzes and interview practice | Nothing |
+| Drafts to copy, quizzes, interview practice, courses | Nothing |
+| Canvas, small programs in a sealed box, loans, tax and savings, background sounds | Nothing |
+| Word, PowerPoint, Excel, PDF and CSV files to download | Nothing |
+| Share, gold and crypto prices, currency, air quality, cricket scores | Nothing. These are free public services and can stop working |
+| Create pictures | `OPENAI_API_KEY` with credit |
+| Friday on your phone | The phone button. Same Wi-Fi |
 | Hindi and Hinglish | `SARVAM_LANGUAGE=auto` to speak it |
 
 ---

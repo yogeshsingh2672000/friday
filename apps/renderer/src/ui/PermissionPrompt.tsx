@@ -13,7 +13,8 @@ export function PermissionPrompt({ controller }: { controller: Controller | null
   const ask = useFridayStore((s) => s.asks[0]);
   const screen = useFridayStore((s) => s.screenAsk);
   const llm = useFridayStore((s) => s.llm);
-  const [now, setNow] = useState(() => Date.now());
+  const phone = useFridayStore((s) => s.device === 'phone');
+  const [, setNow] = useState(0);
   const until = ask?.expiresAt ?? screen?.expiresAt;
 
   useEffect(() => {
@@ -24,7 +25,7 @@ export function PermissionPrompt({ controller }: { controller: Controller | null
   }, [until]);
 
   if (!until) return null;
-  const left = Math.max(0, Math.ceil((until - now) / 1000));
+  const left = Math.max(0, Math.ceil((until - Date.now()) / 1000));
   const provider = PROVIDER_LABELS[llm?.provider ?? ''] ?? 'your AI provider';
 
   if (!ask) {
@@ -78,9 +79,13 @@ export function PermissionPrompt({ controller }: { controller: Controller | null
         <button type="button" className="btn" onClick={() => controller?.answerAsk(ask.id, false)}>
           No
         </button>
-        <button type="button" className="btn strong" onClick={() => controller?.answerAsk(ask.id, true)}>
-          {ask.kind === 'scope' ? 'Allow for 24 hours' : 'Send this once'}
-        </button>
+        {phone ? (
+          <b>To allow it, answer on your computer</b>
+        ) : (
+          <button type="button" className="btn strong" onClick={() => controller?.answerAsk(ask.id, true)}>
+            {ask.kind === 'scope' ? 'Allow for 24 hours' : 'Send this once'}
+          </button>
+        )}
       </footer>
     </section>
   );

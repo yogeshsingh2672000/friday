@@ -8,3 +8,5 @@ export * from './result.js';
 export * from './ringbuffer.js';
 export * from './base64.js';
 export * from './permissions.js';
+export * from './canvas.js';
+export * from './money.js';

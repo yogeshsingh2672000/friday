@@ -1,7 +1,7 @@
 import type { Controller } from '../lib/controller';
 import { useFridayStore } from '../lib/state-store';
 import { toolLabel } from '../lib/format';
-import { Icon, type IconName } from './icons';
+import { Icon, isIcon, type IconName } from './icons';
 import { Popover } from './Popover';
 
 interface Ability {
@@ -116,14 +116,49 @@ const ABILITIES: Ability[] = [
     title: 'Quiz you or practise interviews',
     icon: 'school',
     example: 'Give me an interview practice on SQL',
-    tools: ['practice_record', 'practice_progress'],
+    tools: ['practice_record', 'practice_progress', 'course_plan', 'course_progress', 'course_lesson_done', 'skill_open', 'skill_close', 'read_link'],
   },
-  { title: 'Do maths', icon: 'calculator', example: 'What is 18% of 2,450?', tools: ['compute'] },
   {
-    title: 'Show cards, lists and pictures',
-    icon: 'card',
-    example: 'Give me three dinner ideas as a list',
-    tools: ['ui_show_card', 'ui_show_list', 'ui_show_image', 'ui_clear'],
+    title: 'Draw tables, charts, maps and plans',
+    icon: 'chart',
+    example: 'Compare electric and petrol scooters in a table',
+    tools: ['canvas_show', 'canvas_edit', 'canvas_close', 'ui_show_card', 'ui_show_list', 'ui_show_image', 'ui_clear'],
+  },
+  {
+    title: 'Loans, savings, tax and GST with sliders',
+    icon: 'calculator',
+    example: 'What is the EMI for 20 lakh at 9% for 15 years?',
+    tools: ['money_calculate', 'compute'],
+  },
+  {
+    title: 'Exact answers by running a small program',
+    icon: 'code',
+    example: 'How many Friday the 13ths are there from 2026 to 2050?',
+    tools: ['run_code'],
+  },
+  {
+    title: 'Make Word, PowerPoint, Excel and PDF files',
+    icon: 'file',
+    example: 'Make an Excel sheet for my monthly budget',
+    tools: ['file_make'],
+  },
+  {
+    title: 'Live prices, scores, currency and air quality',
+    icon: 'globe',
+    example: 'What is the gold price today?',
+    tools: ['market_price', 'currency_convert', 'air_quality', 'cricket_scores'],
+  },
+  {
+    title: 'Create pictures',
+    icon: 'sparkle',
+    example: 'Create a picture of a lighthouse in a storm',
+    tools: ['picture_create'],
+  },
+  {
+    title: 'Background sounds',
+    icon: 'sounds',
+    example: 'Play rain sounds for 30 minutes',
+    tools: ['background_sound'],
   },
   {
     title: 'Check this computer',
@@ -142,6 +177,7 @@ const ABILITIES: Ability[] = [
 /** The "?" button and its pop-up of things Friday can do. */
 export function Abilities({ controller }: { controller: Controller | null }) {
   const tools = useFridayStore((s) => s.availableTools);
+  const skills = useFridayStore((s) => s.skills);
   const memory = useFridayStore((s) => s.memoryAvailable);
   const connected = useFridayStore((s) => s.connected);
   const patch = useFridayStore((s) => s.patch);
@@ -155,6 +191,24 @@ export function Abilities({ controller }: { controller: Controller | null }) {
   return (
     <Popover name="help" title="What I can do" buttonTitle="What Friday can do (?)" button="?">
       <ul className="scroll">
+        {skills.map((s) => (
+          <li key={s.name}>
+            <button
+              type="button"
+              disabled={!connected}
+              onClick={() => {
+                patch({ popup: null });
+                controller?.sendText(s.example ?? s.title);
+              }}
+            >
+              <Icon name={isIcon(s.icon) ? s.icon : 'sparkle'} />
+              <span>
+                <b>{s.title}</b>
+                <small>{s.example ? `“${s.example}”` : ''}</small>
+              </span>
+            </button>
+          </li>
+        ))}
         {known.map((a) => {
           const off = memory === false && a.tools.includes('memory_recall');
           return (

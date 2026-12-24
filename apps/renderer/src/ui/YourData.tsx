@@ -22,6 +22,7 @@ export function YourData({ controller }: { controller: Controller | null }) {
   const permissions = useFridayStore((s) => s.permissions);
   const open = useFridayStore((s) => s.popup === 'data');
   const connected = useFridayStore((s) => s.connected);
+  const phone = useFridayStore((s) => s.device === 'phone');
   const llm = useFridayStore((s) => s.llm);
   const [now, setNow] = useState(() => Date.now());
   const allowed = permissions.filter((p) => p.expiresAt !== null).length;
@@ -59,7 +60,7 @@ export function YourData({ controller }: { controller: Controller | null }) {
                     : 'Locked. Friday will ask first'}
               </small>
             </span>
-            {ready && (
+            {ready && (!phone || expiresAt !== null) && (
               <button
                 type="button"
                 className="btn"
@@ -73,6 +74,7 @@ export function YourData({ controller }: { controller: Controller | null }) {
         ))}
       </ul>
       <p>
+        {phone && 'Permissions are given on the computer. '}
         Friday can only read, never change, send or delete. What it reads goes to{' '}
         {PROVIDER_LABELS[llm?.provider ?? ''] ?? 'your AI provider'} to answer you.
       </p>

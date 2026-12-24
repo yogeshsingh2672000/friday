@@ -31,10 +31,21 @@ const PATHS = {
   search: 'M10.500 4a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13ZM15.500 15.500 20 20',
   pen: 'M4 20l1-4.500L16 4.500l3.500 3.500-11 11ZM13.500 7l3.500 3.500',
   school: 'M12 5 2.500 9.500 12 14l9.500-4.500ZM6.500 11.500V16c3 2.700 8 2.700 11 0v-4.500',
+  download: 'M12 4v11M7 10.5l5 5 5-5M5 20h14',
+  expand: 'M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7',
+  shrink: 'M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6',
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  phone: 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1ZM11 18h2',
+  list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01',
+  scale: 'M12 4v16M8 20h8M5 7h14M5 7l-2.500 6h5ZM19 7l-2.500 6h5Z',
+  chart: 'M4 20h16M7 16v-5M12 16V6M17 16v-8',
   reset: 'M4.5 12a7.5 7.5 0 1 0 2.4-5.5M4 4v4h4',
 } as const;
 
 export type IconName = keyof typeof PATHS;
+
+export const isIcon = (name: string | undefined): name is IconName => name !== undefined && Object.hasOwn(PATHS, name);
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return (

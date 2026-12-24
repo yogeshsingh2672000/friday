@@ -59,6 +59,8 @@ const schema = z.object({
   EMAIL_USER: z.string().default(''),
   EMAIL_PASSWORD: z.string().default(''),
   TAVILY_API_KEY: z.string().default(''),
+  FRIDAY_IMAGE_MODEL: z.string().default('gpt-image-1'),
+  FRIDAY_PHONE_PORT: z.coerce.number().int().positive().default(8788),
 
   PICOVOICE_ACCESS_KEY: z.string().default(''),
   PORCUPINE_KEYWORD: z.string().default('jarvis'),

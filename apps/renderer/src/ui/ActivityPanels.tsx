@@ -1,5 +1,7 @@
 import { useFridayStore, type UICard } from '../lib/state-store';
 import { describeToolInput, describeToolOutput, millis, toolLabel } from '../lib/format';
+import type { Controller } from '../lib/controller';
+import { saveBase64 } from '../lib/download';
 import { Icon } from './icons';
 import { Panel } from './Panel';
 import { CopyButton, cardText } from './Reader';
@@ -41,7 +43,8 @@ export function ToolsPanel() {
   );
 }
 
-function Card({ card }: { card: UICard }) {
+function Card({ card, controller }: { card: UICard; controller: Controller | null }) {
+  const onScreen = useFridayStore((s) => s.canvas?.id === card.id);
   const clear = useFridayStore((s) => s.clearCards);
   const patch = useFridayStore((s) => s.patch);
   const long = card.kind === 'draft' || card.kind === 'report';
@@ -61,6 +64,21 @@ function Card({ card }: { card: UICard }) {
       {card.url && <img src={card.url} alt={card.body ?? ''} />}
       {card.subject && <p className="meta">{card.subject}</p>}
       {card.body && <p>{card.body}</p>}
+      {card.kind === 'canvas' && (
+        <footer>
+          <button type="button" className="btn" disabled={onScreen} onClick={() => controller?.openCanvas(card.id)}>
+            {onScreen ? 'On screen' : 'Open'}
+          </button>
+        </footer>
+      )}
+      {card.file && (
+        <footer>
+          <button type="button" className="btn strong" onClick={() => saveBase64(card.file!.base64, card.file!.mime, card.file!.name)}>
+            <Icon name="download" size={16} />
+            Download, {Math.max(1, Math.round(card.file.bytes / 1024))} KB
+          </button>
+        </footer>
+      )}
       {long && (
         <footer>
           <button type="button" className="btn" onClick={() => patch({ openCard: card.id })}>
@@ -73,7 +91,7 @@ function Card({ card }: { card: UICard }) {
   );
 }
 
-export function DisplayPanel() {
+export function DisplayPanel({ controller }: { controller: Controller | null }) {
   const cards = useFridayStore((s) => s.cards);
   const research = useFridayStore((s) => s.research);
   const clear = useFridayStore((s) => s.clearCards);
@@ -100,7 +118,7 @@ export function DisplayPanel() {
       ) : (
         <ol className="scroll cards">
           {[...cards].reverse().map((c) => (
-            <Card key={c.id} card={c} />
+            <Card key={c.id} card={c} controller={controller} />
           ))}
         </ol>
       )}

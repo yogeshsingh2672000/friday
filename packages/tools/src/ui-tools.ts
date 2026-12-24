@@ -1,5 +1,5 @@
 import { defineTool, z, type AnyToolDefinition } from '@friday/llm';
-import type { EventBus } from '@friday/shared';
+import type { Canvas, EventBus } from '@friday/shared';
 import { assertPublicHost } from './safe-get.js';
 
 export interface UIEventMap {
@@ -8,6 +8,9 @@ export interface UIEventMap {
   'ui.show_image': { id: string; url: string; caption?: string };
   'ui.show_draft': { id: string; title: string; to?: string; subject?: string; body: string };
   'ui.show_report': { id: string; title: string; body: string; sources: Array<{ title: string; url: string }> };
+  'ui.canvas': { canvas: Canvas | null };
+  'ui.show_file': { id: string; name: string; mime: string; base64: string; bytes: number };
+  'ui.sound': { sound: 'off' | 'rain' | 'ocean' | 'wind' | 'brown_noise' | 'white_noise'; minutes?: number };
   'ui.clear': { id?: string };
   'ui.scene_preset': { preset: 'calm' | 'alert' | 'focused' | 'celebrate' };
 }
@@ -97,6 +100,21 @@ export function buildUITools(bus: EventBus<UIEventMap>): AnyToolDefinition[] {
       run: async ({ preset }) => {
         await bus.emit('ui.scene_preset', { preset });
         return { set: preset };
+      },
+    }),
+
+    defineTool({
+      name: 'background_sound',
+      description: 'Play a calm background sound for focus, sleep or relaxing, or turn it off.',
+      tags: ['ui'],
+      effect: 'friday',
+      input: z.object({
+        sound: z.enum(['off', 'rain', 'ocean', 'wind', 'brown_noise', 'white_noise']),
+        minutes: z.number().positive().max(600).optional().describe('Fades out after this long'),
+      }),
+      run: async (input) => {
+        await bus.emit('ui.sound', input);
+        return { playing: input.sound };
       },
     }),
 

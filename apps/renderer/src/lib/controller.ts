@@ -1,4 +1,4 @@
-import type { Alert, FridayPhase, Scope } from '@friday/shared';
+import type { Alert, ClientToServer, FridayPhase, Scope } from '@friday/shared';
 import { deriveMode, useFridayStore } from './state-store';
 import { WSClient } from './ws-client';
 import { AudioBridge } from './audio-bridge';
@@ -6,6 +6,7 @@ import { BrowserTTS } from './browser-tts';
 import { markWord, signals } from './signals';
 import { playCue } from './sounds';
 import { activity } from './activity';
+import { playAmbience } from './ambience';
 import { MeetingAudio, type MeetingSource } from './meeting';
 import { takeScreenPicture } from './screen';
 
@@ -77,6 +78,8 @@ export class Controller {
       ws: this.ws,
       onWake: () => this.beginListening(),
       onMicError: (err) => this.handleMicError(err),
+      isAudible: () => store().speaking,
+      hold: (on) => this.browserTts?.hold(on),
       onPlayback: (speaking) => {
         if (store().speaking === speaking || this.browserTts?.isSpeaking) return;
         store().patch({ speaking });
@@ -108,6 +111,7 @@ export class Controller {
     clearTimeout(this.followUpTimer);
     this.meeting.stop();
     this.browserTts?.cancel();
+    playAmbience('off');
     await this.audio.stop();
     this.ws.stop();
   }
@@ -183,6 +187,40 @@ export class Controller {
     store().toggle('voice');
     this.announceVoice();
     if (!store().settings.voice) this.hush();
+  }
+
+  // ---- canvas, skills, phone ---------------------------------------------
+
+  openCanvas(id: string) {
+    this.ws.send({ type: 'client.canvas', open: id });
+  }
+
+  closeCanvas() {
+    store().patch({ canvas: null, canvasWide: false });
+    this.ws.send({ type: 'client.canvas', open: null });
+  }
+
+  stopSkill() {
+    this.ws.send({ type: 'client.skill.stop' });
+  }
+
+  phoneLink(action: Extract<ClientToServer, { type: 'client.phone' }>['action']) {
+    this.ws.send({ type: 'client.phone', action });
+  }
+
+  /** Leave the microphone open and take everything said as meant for Friday. */
+  async keepListening(on: boolean) {
+    if (!on) {
+      store().patch({ openMic: false });
+      if (!store().settings.handsFree) await this.audio.stopAmbient();
+      return;
+    }
+    try {
+      await this.audio.startAmbient();
+      store().patch({ openMic: true });
+    } catch (err) {
+      this.handleMicError(err as Error);
+    }
   }
 
   // ---- permissions, screen, reminders, meetings -------------------------
@@ -290,7 +328,7 @@ export class Controller {
   private async applyHandsFree() {
     if (!store().settings.handsFree) {
       store().patch({ handsFree: 'off' });
-      await this.audio.stopAmbient();
+      if (!store().openMic) await this.audio.stopAmbient();
       return;
     }
     if (!store().connected || store().handsFree !== 'off') return;
@@ -308,21 +346,24 @@ export class Controller {
   private handsFreeFailed() {
     if (store().settings.handsFree) store().toggle('handsFree');
     store().patch({ handsFree: 'off' });
-    void this.audio.stopAmbient();
+    if (!store().openMic) void this.audio.stopAmbient();
   }
 
-  private listenFor(): 'nothing' | 'name' | 'anything' {
+  private listenFor(): 'nothing' | 'name' | 'anything' | 'interruption' {
     const s = store();
     const mode = deriveMode(s);
-    if (s.handsFree === 'off' || s.handsFree === 'loading' || s.meeting.startedAt !== null) return 'nothing';
+    const named = s.handsFree === 'on' || s.handsFree === 'follow-up';
+    if (!(named || s.openMic) || s.meeting.startedAt !== null) return 'nothing';
+    if (mode === 'thinking' || mode === 'working' || mode === 'speaking') return 'interruption';
     if ((mode !== 'idle' && mode !== 'error') || Date.now() < this.busyUntil + ECHO_MS) return 'nothing';
-    return s.handsFree === 'follow-up' ? 'anything' : 'name';
+    return s.openMic || s.handsFree === 'follow-up' ? 'anything' : 'name';
   }
 
   private modeChanged() {
     const s = store();
     const mode = deriveMode(s);
     activity.mode(mode);
+    this.audio.modeIs(mode);
     if (mode !== 'idle') {
       this.busyUntil = Date.now();
       clearTimeout(this.followUpTimer);
@@ -345,7 +386,8 @@ export class Controller {
     this.heard = false;
     this.stopRequested = false;
     store().patch({ lastError: null, hint: null, partial: '', listeningSince: Date.now() });
-    playCue('wake');
+    // With the microphone always open, a chime before every sentence would be tiring.
+    if (!store().openMic) playCue('wake');
     activity.begin();
   }
 
@@ -355,7 +397,7 @@ export class Controller {
       this.phase = 'idle';
       this.meeting.stop();
       void this.audio.stopAmbient();
-      store().patch({ handsFree: 'off', asks: [], screenAsk: null, research: null, meeting: { startedAt: null, text: '' } });
+      store().patch({ handsFree: 'off', openMic: false, asks: [], screenAsk: null, research: null, meeting: { startedAt: null, text: '' } });
     }
     this.modeChanged();
   }
@@ -395,7 +437,7 @@ export class Controller {
     if (phase === 'idle') {
       const wasListening = previous === 'listening' || previous === 'transcribing';
       const hint =
-        wasListening && !this.heard && !this.stopRequested && !store().lastError && store().handsFree === 'off'
+        wasListening && !this.heard && !this.stopRequested && !store().lastError && store().handsFree === 'off' && !store().openMic
           ? "I didn't catch anything. Try again a little closer to the microphone."
           : null;
       store().patch({ partial: '', hint });
@@ -416,8 +458,22 @@ export class Controller {
           voice: { stt: ev.voice.stt, tts: this.serverVoice ? ev.voice.tts : null },
           voiceProblem: null,
           availableTools: ev.tools,
+          device: ev.device,
           memoryAvailable: ev.memory,
         });
+        break;
+      case 'server.skills':
+        s.patch({ skills: ev.skills });
+        break;
+      case 'server.skill':
+        s.patch({ skill: ev.active });
+        if (!ev.active && s.openMic) void this.keepListening(false);
+        break;
+      case 'server.phone':
+        s.patch({ phone: ev.phone });
+        break;
+      case 'server.listening':
+        s.patch({ listeningProblem: ev.problem, voice: s.voice && { ...s.voice, stt: ev.stt } });
         break;
       case 'server.permissions':
         s.patch({ permissions: ev.permissions });
@@ -562,6 +618,21 @@ export class Controller {
         break;
       case 'ui.show_report':
         s.pushCard({ ...base, kind: 'report', title: payload.title, body: payload.body, sources: payload.sources });
+        break;
+      case 'ui.canvas':
+        if (!payload.canvas) {
+          s.patch({ canvas: null, canvasWide: false });
+          break;
+        }
+        s.patch({ canvas: payload.canvas });
+        s.pushCard({ id: payload.canvas.id, createdAt: Date.now(), kind: 'canvas', title: payload.canvas.title });
+        break;
+      case 'ui.show_file':
+        s.patch({ file: payload });
+        s.pushCard({ ...base, kind: 'file', title: payload.name, file: payload });
+        break;
+      case 'ui.sound':
+        playAmbience(payload.sound, payload.minutes);
         break;
       case 'ui.clear':
         s.clearCards(payload.id);

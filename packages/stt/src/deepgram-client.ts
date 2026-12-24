@@ -20,6 +20,9 @@ export interface DeepgramStreamOptions {
   vadEvents?: boolean;
 }
 
+/** 30 s of 20 ms frames. */
+const MAX_WAITING = 1500;
+
 /**
  * Deepgram streaming STT session. Holds an open live connection, accepts
  * Int16 PCM frames at `sampleRate`, and emits typed events. The session is
@@ -32,6 +35,8 @@ export class DeepgramSession implements STTSession {
   private listeners = new Set<STTListener>();
   private keepAlive: ReturnType<typeof setInterval> | null = null;
   private opened = false;
+  /** Sound from before the connection opened, which the SDK would lose. */
+  private waiting: Int16Array[] | null = [];
   private closed = false;
 
   constructor(private readonly opts: DeepgramStreamOptions) {
@@ -69,6 +74,9 @@ export class DeepgramSession implements STTSession {
     await new Promise<void>((resolve, reject) => {
       const onOpen = () => {
         log.info({ model: this.opts.model }, 'deepgram open');
+        const waiting = this.waiting ?? [];
+        this.waiting = null;
+        for (const frame of waiting) this.send(frame);
         this.emit({ type: 'open' });
         // keep-alive every 5s so idle connections don't get reaped
         this.keepAlive = setInterval(() => {
@@ -136,12 +144,14 @@ export class DeepgramSession implements STTSession {
     });
   }
 
-  /**
-   * Push an Int16 PCM frame to Deepgram. Safe to call before `open()` resolves —
-   * frames sent pre-open will be dropped with a warning.
-   */
+  /** Push an Int16 PCM frame to Deepgram. Frames sent before `open()` resolves are kept. */
   send(frame: Int16Array): void {
-    if (!this.live || this.closed) return;
+    if (this.closed) return;
+    if (this.waiting) {
+      if (this.waiting.length < MAX_WAITING) this.waiting.push(frame);
+      return;
+    }
+    if (!this.live) return;
     try {
       const buf = Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength);
       this.live.send(buf);
@@ -177,6 +187,7 @@ export class DeepgramSession implements STTSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.waiting = null;
     this.cleanup();
     try {
       this.live?.requestClose();

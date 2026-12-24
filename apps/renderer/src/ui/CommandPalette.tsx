@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Controller } from '../lib/controller';
 import { useFridayStore } from '../lib/state-store';
 import { conversationText } from './Conversation';
-import { Icon, type IconName } from './icons';
+import { Icon, isIcon, type IconName } from './icons';
 
 interface Command {
   label: string;
@@ -17,7 +17,7 @@ export function CommandPalette({ controller }: { controller: Controller | null }
 }
 
 function Palette({ controller }: { controller: Controller | null }) {
-  const { settings, messages, cards, patch, toggle, clearCards } = useFridayStore();
+  const { settings, messages, cards, patch, toggle, clearCards, skills, device } = useFridayStore();
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
@@ -42,8 +42,10 @@ function Palette({ controller }: { controller: Controller | null }) {
       { label: 'See reminders and watched pages', icon: 'bell', run: () => patch({ popup: 'upcoming' }) },
       { label: 'Take meeting notes', icon: 'people', run: () => patch({ popup: 'meeting' }) },
       { label: 'Give me my briefing', icon: 'sun', run: () => controller?.sendText('Give me my morning briefing') },
+      device === 'computer' && { label: 'Use Friday on your phone', icon: 'phone', run: () => patch({ popup: 'phone' }) },
       messages.length > 0 && { label: 'Copy conversation', icon: 'copy', run: () => void navigator.clipboard.writeText(conversationText(messages)) },
       cards.length > 0 && { label: 'Clear the display', icon: 'close', run: () => clearCards() },
+      ...skills.map((s) => ({ label: s.example ?? s.title, icon: isIcon(s.icon) ? s.icon : ('sparkle' as const), run: () => controller?.sendText(s.example ?? s.title) })),
       { label: 'Start a new conversation', icon: 'reset', run: () => controller?.reset() },
     ];
     const text = query.trim();
@@ -52,7 +54,7 @@ function Palette({ controller }: { controller: Controller | null }) {
     );
     if (text) found.push({ label: `Ask Friday: ${text}`, icon: 'send', run: () => controller?.sendText(text) });
     return found;
-  }, [query, settings, messages, cards, controller, toggle, clearCards, patch]);
+  }, [query, settings, messages, cards, controller, toggle, clearCards, patch, skills, device]);
 
   const close = () => patch({ paletteOpen: false });
   const choose = (command?: Command) => {
