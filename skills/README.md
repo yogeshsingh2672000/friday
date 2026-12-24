@@ -22,4 +22,5 @@ Instructions for Friday.
 - `stays`: keeps it on, with its name on screen, until you stop it. Otherwise it is used for that request and a few follow-ups.
 - `talks`: offers a button to keep the microphone open.
 - `any language`: listens for every language, not only your usual one.
+- `effort`: `low`, `medium` or `high`. The least Friday thinks about it; `low` keeps it quick whatever is asked.
 - `icon`: one of the names in `apps/renderer/src/ui/icons.tsx`.

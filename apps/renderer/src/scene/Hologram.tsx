@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Controller } from '../lib/controller';
 import { useFridayStore, useMode, type Mode } from '../lib/state-store';
+import { signals } from '../lib/signals';
 import { HologramEngine } from './hologram-engine';
 
 const ACTION: Record<Mode, string> = {
@@ -40,9 +41,12 @@ export function Hologram({ controller }: { controller: Controller | null }) {
     observer.observe(canvas);
 
     let last = performance.now();
+    let skipped = 0;
     let raf = requestAnimationFrame(function loop(now) {
-      engine.frame(now, now - last);
-      last = now;
+      if (!signals.mapMoving || ++skipped % 3 === 0) {
+        engine.frame(now, now - last);
+        last = now;
+      }
       raf = requestAnimationFrame(loop);
     });
 

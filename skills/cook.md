@@ -3,6 +3,7 @@ title: Cooking and step by step
 description: Guide someone hands-free through a recipe, repair or other job, one step at a time, with timers
 example: Help me cook paneer butter masala for 4
 icon: list
+effort: low
 triggers: help me cook, cook with me, recipe for, how do i cook, how to cook, walk me through, guide me through, help me fix, help me repair, kaise banate, kaise banaye
 stays: yes
 talks: yes

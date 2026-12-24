@@ -1,4 +1,4 @@
-import type { Alert, ClientToServer, FridayPhase, Scope } from '@friday/shared';
+import type { Alert, ClientToServer, FridayPhase, MapCommand, Scope } from '@friday/shared';
 import { deriveMode, useFridayStore } from './state-store';
 import { WSClient } from './ws-client';
 import { AudioBridge } from './audio-bridge';
@@ -7,6 +7,8 @@ import { markWord, signals } from './signals';
 import { playCue } from './sounds';
 import { activity } from './activity';
 import { playAmbience } from './ambience';
+import { forgetMapMoves, moveMap } from './map-bus';
+import { Tour } from './tour';
 import { MeetingAudio, type MeetingSource } from './meeting';
 import { takeScreenPicture } from './screen';
 
@@ -55,6 +57,13 @@ export class Controller {
   private fallbackTurn = '';
   private audioTurn = '';
   private writtenTurn = '';
+  readonly tour = new Tour({
+    speak: (text, done) => this.sayAloud(text, done),
+    silence: () => this.hush(),
+    paused: (pausedAt) => this.ws.send({ type: 'client.tour', pausedAt }),
+  });
+  /** Something being said outside a turn, and what to do after it. */
+  private saying: { id: string; text: string; sent: boolean; done: () => void } | null = null;
   private readonly meeting: MeetingAudio;
   private spokenAlert: Alert | null = null;
   /** The current turn was spoken by the user, so they may want to keep talking. */
@@ -118,6 +127,7 @@ export class Controller {
 
   /** Silence the current turn, including speech that has not arrived yet. */
   private hush() {
+    this.saying = null;
     this.stoppedTurn = this.turnId;
     this.browserTts?.cancel();
     this.audio.silence();
@@ -160,12 +170,14 @@ export class Controller {
     this.stopRequested = true;
     this.voiceTurn = false;
     this.heard = false;
+    this.tour.pause();
     this.hush();
     playCue('stop');
     void this.audio.interrupt('manual');
   }
 
   reset() {
+    this.tour.stop();
     this.stopRequested = true;
     this.hush();
     this.ws.send({ type: 'client.reset' });
@@ -174,6 +186,7 @@ export class Controller {
 
   sendText(text: string): boolean {
     if (!text.trim() || !store().connected) return false;
+    this.tour.pause();
     this.hush();
     store().patch({ lastError: null, hint: null });
     this.voiceTurn = false;
@@ -186,7 +199,51 @@ export class Controller {
   toggleVoice() {
     store().toggle('voice');
     this.announceVoice();
+    this.tour.pause();
     if (!store().settings.voice) this.hush();
+  }
+
+  // ---- tour of the map --------------------------------------------------
+
+  private sayAloud(text: string, done: () => void) {
+    const id = crypto.randomUUID().slice(0, 8);
+    if (!store().settings.voice || !store().connected) {
+      // Long enough to read it instead.
+      setTimeout(done, 1800 + text.length * 60);
+      return;
+    }
+    this.saying = { id, text, sent: false, done };
+    if (this.speaksLocally(`say:${id}`)) this.sayLocally();
+    else this.ws.send({ type: 'client.say', id, text });
+  }
+
+  private sayLocally() {
+    if (!this.saying) return;
+    if (!this.browserTts) {
+      this.finishSaying();
+      return;
+    }
+    this.saying.sent = true;
+    this.browserTts.feed(this.saying.text);
+    this.browserTts.flush();
+  }
+
+  private finishSaying() {
+    const said = this.saying;
+    this.saying = null;
+    said?.done();
+  }
+
+  askPlace(place: { name: string; lat: number; lon: number }) {
+    this.ws.send({ type: 'client.place', name: place.name, lat: place.lat, lon: place.lon });
+  }
+
+  private handleMap(command: MapCommand) {
+    if (command.action === 'tour') this.tour.prepare(command.stops);
+    else if (command.action === 'pause_tour') this.tour.pause();
+    else if (command.action === 'continue_tour') this.tour.resume();
+    else if (command.action === 'stop_tour') this.tour.stop();
+    else moveMap(command);
   }
 
   // ---- canvas, skills, phone ---------------------------------------------
@@ -196,6 +253,7 @@ export class Controller {
   }
 
   closeCanvas() {
+    this.tour.stop();
     store().patch({ canvas: null, canvasWide: false });
     this.ws.send({ type: 'client.canvas', open: null });
   }
@@ -364,6 +422,10 @@ export class Controller {
     const mode = deriveMode(s);
     activity.mode(mode);
     this.audio.modeIs(mode);
+    if (mode === 'idle') {
+      if (this.saying?.sent) this.finishSaying();
+      this.tour.idle();
+    }
     if (mode !== 'idle') {
       this.busyUntil = Date.now();
       clearTimeout(this.followUpTimer);
@@ -381,6 +443,7 @@ export class Controller {
   }
 
   private beginListening() {
+    this.tour.pause();
     this.hush();
     this.voiceTurn = false;
     this.heard = false;
@@ -468,6 +531,15 @@ export class Controller {
       case 'server.skill':
         s.patch({ skill: ev.active });
         if (!ev.active && s.openMic) void this.keepListening(false);
+        break;
+      case 'server.said':
+        if (this.saying?.id !== ev.id) break;
+        // The last sound may still be playing; `modeChanged` ends it then.
+        this.saying!.sent = true;
+        if (!s.speaking) this.finishSaying();
+        break;
+      case 'server.place':
+        s.patch({ places: { ...s.places, [ev.name]: ev.info } });
         break;
       case 'server.phone':
         s.patch({ phone: ev.phone });
@@ -576,6 +648,10 @@ export class Controller {
         s.patch({ voiceProblem: ev.reason });
         this.fallbackTurn = ev.turnId;
         if (this.audioTurn === ev.turnId || !this.speaksLocally(ev.turnId)) break;
+        if (this.saying && ev.turnId === `say:${this.saying.id}`) {
+          this.sayLocally();
+          break;
+        }
         if (this.spokenAlert && ev.turnId === `alert:${this.spokenAlert.id}`) {
           this.speakAlert(this.spokenAlert);
           break;
@@ -620,12 +696,19 @@ export class Controller {
         s.pushCard({ ...base, kind: 'report', title: payload.title, body: payload.body, sources: payload.sources });
         break;
       case 'ui.canvas':
+        if (payload.canvas?.id !== s.canvas?.id) {
+          this.tour.stop();
+          forgetMapMoves();
+        }
         if (!payload.canvas) {
           s.patch({ canvas: null, canvasWide: false });
           break;
         }
         s.patch({ canvas: payload.canvas });
         s.pushCard({ id: payload.canvas.id, createdAt: Date.now(), kind: 'canvas', title: payload.canvas.title });
+        break;
+      case 'ui.map':
+        this.handleMap(payload);
         break;
       case 'ui.show_file':
         s.patch({ file: payload });

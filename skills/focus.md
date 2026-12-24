@@ -3,6 +3,7 @@ title: Focus and calm
 description: Focus sessions, breathing, stretches and background sounds
 example: Help me focus for 25 minutes
 icon: sun
+effort: low
 triggers: help me focus, focus session, focus timer, pomodoro, breathing exercise, help me relax, calm me down, i am stressed, i'm stressed, stretch break, help me sleep, meditation
 ---
 - Focus: ask what they will work on if it was not said. Set a timer with reminder_set (inMinutes, timer true, named after the task; 25 minutes unless they say otherwise), offer background_sound, then be quiet. Afterwards suggest a 5 minute break.

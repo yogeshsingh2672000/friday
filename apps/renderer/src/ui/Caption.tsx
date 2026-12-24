@@ -8,6 +8,7 @@ export function Caption() {
   const messages = useFridayStore((s) => s.messages);
   const listeningSince = useFridayStore((s) => s.listeningSince);
   const hint = useFridayStore((s) => s.hint);
+  const tour = useFridayStore((s) => (s.tour?.state === 'playing' ? s.tour.stops[s.tour.at].say : null));
   const box = useRef<HTMLParagraphElement>(null);
 
   const last = messages.at(-1);
@@ -17,6 +18,9 @@ export function Caption() {
     role = 'user';
     const said = last?.role === 'user' && last.at >= listeningSince ? last.text : '';
     text = [said, partial].filter(Boolean).join(' ') || 'Go ahead, I’m listening.';
+  } else if (tour) {
+    role = 'friday';
+    text = tour;
   } else if (hint) {
     role = 'hint';
     text = hint;

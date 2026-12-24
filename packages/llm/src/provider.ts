@@ -1,5 +1,6 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { CancellationError, getLogger, type CancellationToken } from '@friday/shared';
+import type { Effort } from './effort.js';
 import type { AnthropicToolDescriptor, ToolContext, ToolRegistry } from './tool-registry.js';
 
 const log = getLogger('llm:provider');
@@ -14,6 +15,8 @@ export interface StreamRunOptions {
   /** Model override for this run. */
   model?: string;
   maxTokens?: number;
+  /** How long the model may think. */
+  effort?: Effort;
   /** Only sent to models that still accept sampling parameters. */
   temperature?: number;
   tools?: AnthropicToolDescriptor[];

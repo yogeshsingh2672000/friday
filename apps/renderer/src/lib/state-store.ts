@@ -5,6 +5,8 @@ import type {
   FridayPhase,
   PermissionAsk,
   PermissionStatus,
+  PlaceInfo,
+  TourStop,
   PhoneStatus,
   SkillInfo,
   ToolCallSummary,
@@ -111,6 +113,9 @@ export interface FridayUIState {
   research: string | null;
   openCard: string | null;
   canvas: Canvas | null;
+  tour: { stops: TourStop[]; at: number; state: 'waiting' | 'playing' | 'paused' } | null;
+  /** What is known about places on the map, by name; null when there is no article. */
+  places: Record<string, PlaceInfo | null>;
   /** The canvas also covers the side panels. */
   canvasWide: boolean;
   skills: SkillInfo[];
@@ -170,6 +175,8 @@ export const useFridayStore = create<FridayUIState>((set) => ({
   research: null,
   openCard: null,
   canvas: null,
+  tour: null,
+  places: {},
   canvasWide: false,
   skills: [],
   skill: null,

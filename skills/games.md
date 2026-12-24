@@ -3,6 +3,7 @@ title: Games and stories
 description: Trivia, 20 questions, word games, voice adventures and bedtime stories
 example: Let's play 20 questions
 icon: sparkle
+effort: low
 triggers: play a game, let's play, 20 questions, twenty questions, trivia, tell me a story, bedtime story, adventure game, riddle, antakshari
 stays: yes
 talks: yes

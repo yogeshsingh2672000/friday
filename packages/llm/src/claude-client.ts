@@ -1,6 +1,7 @@
 import AnthropicBedrock from '@anthropic-ai/bedrock-sdk';
 import Anthropic from '@anthropic-ai/sdk';
 import { CancellationError, getLogger } from '@friday/shared';
+import type { Effort } from './effort.js';
 import type { ToolContext } from './tool-registry.js';
 import {
   joinSystem,
@@ -129,7 +130,7 @@ export class ClaudeClient implements LLMProvider {
         {
           model,
           max_tokens: maxTokens,
-          ...modelParams(model, temperature),
+          ...modelParams(model, temperature, opts.effort),
           system: joinSystem(system, context),
           messages: conversation,
           tools: tools as any,
@@ -275,8 +276,8 @@ function collectText(blocks: ContentBlock[]): string {
  * Claude 5 models reject sampling parameters and take an effort level instead;
  * low effort keeps spoken replies fast. Claude 3 models are the reverse.
  */
-function modelParams(model: string, temperature?: number): Record<string, unknown> {
+function modelParams(model: string, temperature?: number, effort: Effort = 'low'): Record<string, unknown> {
   if (/claude-3/.test(model)) return temperature === undefined ? {} : { temperature };
-  if (/claude-(opus|sonnet|haiku|fable)-5/.test(model)) return { output_config: { effort: 'low' } };
+  if (/claude-(opus|sonnet|haiku|fable)-5/.test(model)) return { output_config: { effort } };
   return {};
 }

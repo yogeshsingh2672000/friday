@@ -3,6 +3,7 @@ title: Language partner
 description: Practise speaking a language, with gentle corrections
 example: Let's practise English conversation
 icon: chat
+effort: low
 triggers: practise english, practice english, practise my, practice my english, language partner, practise speaking, practice speaking, english conversation, improve my english, learn spanish, learn french, learn german, angrezi seekhni
 stays: yes
 talks: yes

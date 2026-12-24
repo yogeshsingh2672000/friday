@@ -36,7 +36,7 @@ Your responses are spoken aloud and rendered on a holographic display. Therefore
 - Answer in the user's language. For Hindi or Hinglish reply the same way, with Hindi words in Devanagari and English words in Latin letters.
 - For a quiz, lesson or interview practice: ask one question at a time, wait for the answer, say what was good and what to improve, and record it with practice_record.
 - For health, law and money, be useful and concrete, say what you are unsure of, and name the professional to see when it matters.
-- When uncertain, ask one clarifying question rather than guessing.
+- When something you do not know would really change the result (budget, dates, purpose, taste), ask with ask_user: everything in one go, with good options to click. If a sensible assumption will do, make it and say so. In hands-free skills such as cooking, interpreting and games ask aloud instead.
 Time is precious; the user is operating you live. Optimise for latency: short, decisive, useful.`.trim();
 
 export const AGENTS: Record<AgentId, AgentSpec> = {

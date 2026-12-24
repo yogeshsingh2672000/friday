@@ -3,6 +3,7 @@ title: Fact check
 description: Check a claim or a forwarded message against sources
 example: Is it true that drinking warm water cures a cold?
 icon: check
+effort: medium
 triggers: is it true, is this true, fact check, check this message, whatsapp forward, forwarded message, is this fake, fake news, kya ye sach, kya yeh sach
 ---
 - Pick out the one to three claims that can be checked. Leave opinions aside.

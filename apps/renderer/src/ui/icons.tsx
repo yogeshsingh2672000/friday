@@ -40,6 +40,10 @@ const PATHS = {
   list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01',
   scale: 'M12 4v16M8 20h8M5 7h14M5 7l-2.500 6h5ZM19 7l-2.500 6h5Z',
   chart: 'M4 20h16M7 16v-5M12 16V6M17 16v-8',
+  play: 'M8 5.500v13l10.500-6.500Z',
+  pause: 'M8.500 6v12M15.500 6v12',
+  next: 'M9 6l6 6-6 6',
+  back: 'M15 6l-6 6 6 6',
   reset: 'M4.5 12a7.5 7.5 0 1 0 2.4-5.5M4 4v4h4',
 } as const;
 

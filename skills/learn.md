@@ -3,6 +3,7 @@ title: Lesson
 description: Teach a topic by voice with drawings and questions, as one lesson or a course over several days
 example: Teach me how the stock market works
 icon: school
+effort: medium
 triggers: teach me, give me a lesson, continue my course, continue the course, next lesson, i want to learn, course on, mujhe sikhao
 stays: yes
 talks: yes

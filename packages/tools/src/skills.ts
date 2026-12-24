@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import { EventBus, getLogger } from '@friday/shared';
-import { defineTool, z, type AnyToolDefinition } from '@friday/llm';
+import { defineTool, z, type AnyToolDefinition, type Effort } from '@friday/llm';
 
 const log = getLogger('tools:skills');
 const FORGET_MS = 45 * 60_000;
@@ -23,6 +23,8 @@ export interface Skill {
   talks: boolean;
   /** Listens for any language instead of the usual one. */
   anyLanguage: boolean;
+  /** How hard to think at least; `low` also keeps quick skills quick. */
+  effort: Effort | null;
   body: string;
 }
 
@@ -50,6 +52,7 @@ export function parseSkill(name: string, source: string): Skill {
     ...(fields.icon && { icon: fields.icon }),
     triggers: (fields.triggers ?? '').split(',').map((t) => t.trim().toLowerCase()).filter((t) => t.length > 2),
     stays: yes(fields.stays), talks: yes(fields.talks), anyLanguage: yes(fields['any language']),
+    effort: /^(low|medium|high)$/.test(fields.effort ?? '') ? (fields.effort as Effort) : null,
     body: m[2]!.trim().slice(0, MAX_BODY),
   };
 }
@@ -122,6 +125,10 @@ export class SkillBook {
 
   get anyLanguage(): boolean {
     return this.active?.anyLanguage ?? false;
+  }
+
+  get effort(): Effort | null {
+    return this.active?.effort ?? null;
   }
 
   open(name: string): Skill {

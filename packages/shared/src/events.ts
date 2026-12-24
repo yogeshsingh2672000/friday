@@ -1,4 +1,5 @@
 import type { Alert, PermissionAsk, PermissionStatus, PhoneStatus, Scope, UpcomingItem } from './permissions.js';
+import type { PlaceInfo } from './canvas.js';
 import type { FridayPhase, FridayState, ToolCallSummary, TranscriptSegment } from './types.js';
 
 export type ClientToServer =
@@ -29,6 +30,11 @@ export type ClientToServer =
   | { type: 'client.meeting.stop' }
   | { type: 'client.canvas'; open: string | null }
   | { type: 'client.skill.stop' }
+  /** Speak a sentence outside a turn, such as one stop of a tour. */
+  | { type: 'client.say'; id: string; text: string }
+  /** Where a tour of the map is paused; null when there is none. */
+  | { type: 'client.tour'; pausedAt: string | null }
+  | { type: 'client.place'; name: string; lat: number; lon: number }
   | { type: 'client.phone'; action: 'on' | 'off' | 'code' | 'forget' };
 
 export interface SkillInfo {
@@ -64,6 +70,9 @@ export type ServerToClient =
   | { type: 'server.skills'; skills: SkillInfo[] }
   /** A skill that stays on until it is stopped; null when there is none. */
   | { type: 'server.skill'; active: { name: string; title: string; talks: boolean } | null }
+  /** Everything of a `client.say` has been sent, or it was not spoken at all. */
+  | { type: 'server.said'; id: string }
+  | { type: 'server.place'; name: string; info: PlaceInfo | null }
   | { type: 'server.phone'; phone: PhoneStatus }
   /** Another service listens for now; null when the usual one is back. */
   | { type: 'server.listening'; stt: string; problem: string | null }

@@ -122,7 +122,13 @@ const ABILITIES: Ability[] = [
     title: 'Draw tables, charts, maps and plans',
     icon: 'chart',
     example: 'Compare electric and petrol scooters in a table',
-    tools: ['canvas_show', 'canvas_edit', 'canvas_close', 'ui_show_card', 'ui_show_list', 'ui_show_image', 'ui_clear'],
+    tools: ['canvas_show', 'canvas_edit', 'canvas_close', 'ask_user', 'ui_show_card', 'ui_show_list', 'ui_show_image', 'ui_clear'],
+  },
+  {
+    title: 'Fly over a 3D map and take a spoken tour',
+    icon: 'globe',
+    example: 'Show the Colosseum, the Trevi Fountain and the Pantheon on a map with the way on foot',
+    tools: ['map_move', 'map_tour'],
   },
   {
     title: 'Loans, savings, tax and GST with sliders',

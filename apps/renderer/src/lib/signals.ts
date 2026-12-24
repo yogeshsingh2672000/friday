@@ -11,6 +11,8 @@ export const signals = {
   playbackLevel: 0,
   micBands: new Float32Array(BANDS),
   speaking: false,
+  /** The map's camera is flying, so the hologram leaves it the graphics chip. */
+  mapMoving: false,
   lastWordAt: 0,
   /** Counts spoken words; the hologram sends out a wave for each new one. */
   words: 0,

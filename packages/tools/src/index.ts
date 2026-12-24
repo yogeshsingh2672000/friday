@@ -122,6 +122,8 @@ export * from './memory-tools.js';
 export * from './web-tools.js';
 export * from './ui-tools.js';
 export * from './canvas.js';
+export * from './places.js';
+export * from './routes.js';
 export * from './code-runner.js';
 export * from './file-tools.js';
 export * from './live-tools.js';

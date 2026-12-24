@@ -1,7 +1,8 @@
 import { nanoid } from 'nanoid';
 import { defineTool, z, type AnyToolDefinition } from '@friday/llm';
-import { CALCS, calcValues, rankOptions, type CalcName, type Canvas, type CanvasBlock, type EventBus, type Scope } from '@friday/shared';
+import { CALCS, calcValues, rankOptions, type CalcName, type Canvas, type CanvasBlock, type EventBus, type MapCommand, type MapPlace, type Question, type Scope } from '@friday/shared';
 import type { PermissionGate } from './permission-gate.js';
+import { distanceKm, findLegs } from './routes.js';
 import { safeGet } from './safe-get.js';
 import type { UIEventMap } from './ui-tools.js';
 
@@ -21,7 +22,7 @@ export const blockSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     ...base, type: z.literal('timeline'),
-    items: z.array(z.object({ when: short, title: short, detail: short.optional() })).min(1).max(40),
+    items: z.array(z.object({ when: short, title: short, detail: short.optional(), place: short.optional().describe('Name of the place on the map of this canvas, so a click goes there') })).min(1).max(40),
   }),
   z.object({
     ...base, type: z.literal('steps'), items: z.array(z.string().max(500)).min(1).max(40),
@@ -29,7 +30,17 @@ export const blockSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     ...base, type: z.literal('map'), route: z.boolean().optional().describe('Join the places in order'),
-    places: z.array(z.object({ name: z.string().max(120).describe('With city, e.g. "Baga Beach, Goa"'), note: short.optional() })).min(1).max(20),
+    places: z
+      .array(
+        z.object({
+          name: z.string().max(120).describe('With city, e.g. "Baga Beach, Goa"'), note: short.optional(),
+          near: z.array(z.number()).max(2).optional().describe('Your best guess of [latitude, longitude], e.g. [15.55, 73.75]. Always give it'),
+          day: z.number().int().min(1).max(60).optional().describe('Day of the trip; days get their own colour'),
+          by: z.enum(['walk', 'drive', 'bus', 'train', 'boat', 'flight']).optional().describe('How one gets here from the place before'),
+        }),
+      )
+      .min(1)
+      .max(20),
   }),
   z.object({
     ...base, type: z.literal('diagram'), nodes: z.array(z.object({ id: z.string().max(40), label: z.string().max(80) })).min(1).max(30),
@@ -52,12 +63,21 @@ export const blockSchema = z.discriminatedUnion('type', [
 ]);
 export type BlockInput = z.infer<typeof blockSchema>;
 
+export const questionSchema = z.object({
+  question: z.string().min(3).max(200),
+  options: z.array(z.object({ label: z.string().min(1).max(80), detail: z.string().max(160).optional() })).min(2).max(6),
+  many: z.boolean().optional().describe('More than one may be chosen'),
+});
+const QUESTIONS = 'questions';
+
 const HISTORY = 8;
 const MAX_CONTEXT = 3500;
 
 /** The canvas on screen and the last few before it. */
 export class CanvasStore {
   current: Canvas | null = null;
+  /** Told by the page, which runs the tour. */
+  tourPausedAt: string | null = null;
   private past: Canvas[] = [];
   /** Personal data a canvas was made from; it goes when that permission ends. */
   private scopes = new Map<string, Set<Scope>>();
@@ -91,11 +111,48 @@ export class CanvasStore {
     return canvas;
   }
 
+  /** Put questions on top of what is on screen, or on a canvas of their own. */
+  ask(items: Question[], turnId: string): void {
+    const now = this.current;
+    const rest = now?.blocks.filter((b) => b.type !== 'questions') ?? [];
+    const title = items.length > 1 ? 'A few questions' : 'A question';
+    this.put({ id: now?.id ?? nanoid(8), title: now?.title ?? title, blocks: [{ id: QUESTIONS, type: 'questions', items }, ...rest] }, turnId);
+  }
+
+  get asking(): boolean {
+    return this.current?.blocks.some((b) => b.type === 'questions') ?? false;
+  }
+
+  /** Whatever the user says next is the answer, or shows that the question no longer matters. */
+  settleQuestions(): void {
+    const now = this.current;
+    if (!now || !this.asking) return;
+    const blocks = now.blocks.filter((b) => b.type !== 'questions');
+    if (blocks.length > 0) {
+      const next = { ...now, blocks };
+      this.current = next;
+      this.past = this.past.map((c) => (c.id === now.id ? next : c));
+      void this.bus.emit('ui.canvas', { canvas: next });
+      return;
+    }
+    this.past = this.past.filter((c) => c.id !== now.id);
+    this.close();
+    void this.bus.emit('ui.clear', { id: now.id });
+  }
+
+  get mapPlaces(): MapPlace[] {
+    return this.current?.blocks.flatMap((b) => (b.type === 'map' ? b.places : [])) ?? [];
+  }
+
   open(id: string): void {
     const found = this.past.find((c) => c.id === id);
     if (!found) return;
     this.current = found;
     void this.bus.emit('ui.canvas', { canvas: found });
+  }
+
+  sendMap(command: MapCommand): void {
+    void this.bus.emit('ui.map', command);
   }
 
   close(): void {
@@ -107,11 +164,15 @@ export class CanvasStore {
   context(turnId: string): string {
     if (!this.current) return '';
     for (const s of this.scopes.get(this.current.id) ?? []) this.gate.markRead(turnId, s);
-    const blocks = this.current.blocks.map((b) =>
-      b.type === 'drawing' ? { ...b, svg: '(drawing)' } : b.type === 'picture' ? { ...b, dataUrl: '(picture)' } : b,
-    );
+    const blocks = this.current.blocks.map((b) => {
+      if (b.type === 'drawing') return { ...b, svg: '(drawing)' };
+      if (b.type === 'picture') return { ...b, dataUrl: '(picture)' };
+      if (b.type !== 'map') return b;
+      return { ...b, legs: undefined, places: b.places.map(({ name, note, day, by }) => ({ name, note, day, by })) };
+    });
     const text = JSON.stringify({ title: this.current.title, blocks });
-    return `Canvas on screen now (change it with canvas_edit): ${text.length > MAX_CONTEXT ? `${text.slice(0, MAX_CONTEXT)}… (cut)` : text}`;
+    const tour = this.tourPausedAt ? `\nA tour of the map is paused at ${this.tourPausedAt}. For "go on" call map_move with continue_tour; do not start a new tour.` : '';
+    return `Canvas on screen now (change it with canvas_edit): ${text.length > MAX_CONTEXT ? `${text.slice(0, MAX_CONTEXT)}… (cut)` : text}${tour}`;
   }
 }
 
@@ -134,11 +195,17 @@ async function finishBlocks(blocks: BlockInput[], taken: string[], signal?: Abor
 async function finishBlock(input: BlockInput, id: string, signal?: AbortSignal): Promise<{ block: CanvasBlock | null; note?: string }> {
   switch (input.type) {
     case 'map': {
-      const found = await Promise.all(input.places.map((p) => findPlace(p.name, signal).catch(() => null)));
-      const places = input.places.flatMap((p, i) => (found[i] ? [{ ...p, ...found[i]! }] : []));
+      const found = await findPlaces(input.places, signal);
+      const places = input.places.flatMap(({ near: _, ...p }, i) => (found[i] ? [{ ...p, ...found[i]! }] : []));
       const lost = input.places.filter((_, i) => !found[i]).map((p) => p.name);
-      const note = lost.length ? `Not found on the map: ${lost.join('; ')}` : undefined;
-      return { block: places.length ? { ...input, id, places } : null, note };
+      const notes = lost.length ? [`Not found on the map: ${lost.join('; ')}`] : [];
+      if (places.length === 0) return { block: null, note: notes[0] };
+      const legs = input.route && places.length > 1 ? await findLegs(places) : undefined;
+      if (legs) {
+        const way = legs.map((l, i) => `${places[i]!.name} to ${places[i + 1]!.name}: ${l.mode}, ${l.km} km, ${l.minutes} min${l.exact ? '' : ' (rough estimate)'}`);
+        notes.push(`Ways: ${way.join('; ')}`);
+      }
+      return { block: { ...input, id, places, ...(legs && { legs }) }, note: notes.join('. ') || undefined };
     }
     case 'table':
       return { block: { ...input, id, rows: input.rows.map((r) => input.columns.map((_, i) => r[i] ?? '')) } };
@@ -161,19 +228,79 @@ export function describeCalc(calc: CalcName, values: Record<string, number>): st
   return `${CALCS[calc].title} (${JSON.stringify(values)}): ${results.join('; ')}. ${CALCS[calc].note ?? ''}`.trim();
 }
 
-const placeCache = new Map<string, { lat: number; lon: number }>();
+interface At {
+  lat: number;
+  lon: number;
+}
+const placeCache = new Map<string, At>();
+/** Set after the search service refused, so that every place does not wait for it again. */
+let searchRestsUntil = 0;
 
-async function findPlace(name: string, signal?: AbortSignal): Promise<{ lat: number; lon: number } | null> {
+async function getJson(url: string, signal?: AbortSignal): Promise<any> {
+  const res = await safeGet(url, { signal, timeoutMs: 6000 });
+  if (res.status !== 200) throw new Error(`place search: ${res.status}`);
+  return JSON.parse(res.body.toString('utf8'));
+}
+
+async function searchPlace(name: string, signal?: AbortSignal): Promise<At | null> {
+  if (Date.now() < searchRestsUntil) throw new Error('resting');
+  try {
+    const data = await getJson(`https://photon.komoot.io/api/?limit=1&q=${encodeURIComponent(name)}`, signal);
+    const at = data.features?.[0]?.geometry?.coordinates;
+    return Array.isArray(at) ? { lon: Number(at[0]), lat: Number(at[1]) } : null;
+  } catch (err) {
+    if (!signal?.aborted) searchRestsUntil = Date.now() + 5 * 60_000;
+    throw err;
+  }
+}
+
+async function wikiPlace(name: string, signal?: AbortSignal): Promise<At | null> {
+  const query = new URLSearchParams({ action: 'query', format: 'json', formatversion: '2', generator: 'search', gsrsearch: name, gsrlimit: '3', prop: 'coordinates' });
+  const pages: any[] = (await getJson(`https://en.wikipedia.org/w/api.php?${query}`, signal)).query?.pages ?? [];
+  const at = pages.sort((a, b) => a.index - b.index).find((p) => p.coordinates?.[0])?.coordinates[0];
+  return at ? { lat: at.lat, lon: at.lon } : null;
+}
+
+/** `near` is the model's own guess: it rules out a namesake elsewhere, and is used when nothing is found. */
+export async function findPlace(name: string, signal?: AbortSignal, near?: At): Promise<At | null> {
   const key = name.toLowerCase();
   const known = placeCache.get(key);
   if (known) return known;
-  const res = await safeGet(`https://photon.komoot.io/api/?limit=1&q=${encodeURIComponent(name)}`, { signal, timeoutMs: 8000 });
-  const at = JSON.parse(res.body.toString('utf8')).features?.[0]?.geometry?.coordinates;
-  if (!Array.isArray(at)) return null;
-  const place = { lon: Number(at[0]), lat: Number(at[1]) };
-  if (placeCache.size > 500) placeCache.clear();
-  placeCache.set(key, place);
-  return place;
+  for (const search of [searchPlace, wikiPlace]) {
+    const at = await search(name, signal).catch(() => null);
+    if (!at || (near && distanceKm(at, near) > 80)) continue;
+    if (placeCache.size > 500) placeCache.clear();
+    placeCache.set(key, at);
+    return at;
+  }
+  return near ?? null;
+}
+
+/** A few at a time: these are free services for everyone. */
+async function findPlaces(places: Array<{ name: string; near?: number[] }>, signal?: AbortSignal): Promise<Array<At | null>> {
+  const found: Array<At | null> = places.map(() => null);
+  let next = 0;
+  const worker = async () => {
+    while (next < places.length) {
+      const i = next++;
+      const { name, near } = places[i]!;
+      const guess = near?.length === 2 && Math.abs(near[0]!) <= 90 && Math.abs(near[1]!) <= 180 ? { lat: near[0]!, lon: near[1]! } : undefined;
+      found[i] = await findPlace(name, signal, guess).catch(() => null);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  return found;
+}
+
+function onMap(store: CanvasStore, name: string): MapPlace | null {
+  const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const wanted = plain(name);
+  const places = store.mapPlaces;
+  return (
+    places.find((p) => plain(p.name) === wanted) ??
+    places.find((p) => plain(p.name).startsWith(wanted) || wanted.startsWith(plain(p.name.split(',')[0]!))) ??
+    null
+  );
 }
 
 const mapNames = (blocks: BlockInput[] = []) => blocks.flatMap((b) => (b.type === 'map' ? b.places.map((p) => p.name) : [])).join('; ');
@@ -183,7 +310,7 @@ export function buildCanvasTools(store: CanvasStore): AnyToolDefinition[] {
     defineTool({
       name: 'canvas_show',
       description:
-        'Draw a new canvas, the large area in the middle of the screen: tables, charts, maps, timelines, step lists, diagrams, drawings (SVG), weighted scores, money calculators with sliders, a breathing guide. Use it for comparisons, plans, explanations and anything easier to see than to hear. Say the gist aloud, do not read it out.',
+        'Draw a new canvas, the large area in the middle of the screen: tables, charts, 3D maps with routes, timelines, step lists, diagrams, drawings (SVG), weighted scores, money calculators with sliders, a breathing guide. Use it for comparisons, plans, explanations and anything easier to see than to hear. Say the gist aloud, do not read it out.',
       tags: ['ui', 'canvas'],
       effect: 'friday',
       input: z.object({ title: z.string().max(100), blocks: z.array(blockSchema).min(1).max(12) }),
@@ -256,6 +383,57 @@ export function buildCanvasTools(store: CanvasStore): AnyToolDefinition[] {
         if (store.current !== now) throw new Error('Another canvas was opened meanwhile.');
         store.put({ ...now, title: title ?? now.title, blocks }, ctx.turnId);
         return { changed: true, blocks: blocks.map((b) => b.id), notes };
+      },
+    }),
+    defineTool({
+      name: 'ask_user',
+      description:
+        'Show 1 to 4 questions on the canvas with options to click, when the answers would really change what you do. Put everything you need to know in one go. Give real, different options, best guess first; the user can also type or say something else. Afterwards say in a few words what you need, then stop and wait for the answer. Not for permission to read personal data.',
+      tags: ['ui', 'canvas'],
+      effect: 'friday',
+      input: z.object({ questions: z.array(questionSchema).min(1).max(4) }),
+      run: async ({ questions }, ctx) => {
+        store.ask(questions, ctx.turnId);
+        return { shown: true, note: 'The answer comes as the next message. End your turn now.' };
+      },
+    }),
+    defineTool({
+      name: 'map_move',
+      description: 'Move the map on the canvas: go to a place (also one that is not on it), show everything (overview), change the look, or pause, continue or stop the tour.',
+      tags: ['ui', 'canvas'],
+      effect: 'friday',
+      input: z.object({
+        action: z.enum(['go', 'overview', 'look', 'pause_tour', 'continue_tour', 'stop_tour']),
+        place: z.string().max(120).optional().describe('For go'),
+        look: z.enum(['dark', 'satellite', 'streets']).optional().describe('For look'),
+      }),
+      outbound: ({ place }) => (place ? { kind: 'query', text: place } : null),
+      run: async ({ action, place, look }, ctx) => {
+        if (store.mapPlaces.length === 0) throw new Error('There is no map on the canvas. Show one with canvas_show first.');
+        if (action === 'go') {
+          if (!place) throw new Error('Say which place.');
+          const at = onMap(store, place) ?? (await findPlace(place, ctx.signal));
+          if (!at) throw new Error(`I could not find ${place}.`);
+          store.sendMap({ action, name: 'name' in at ? String(at.name) : place, lat: at.lat, lon: at.lon });
+        } else if (action === 'look') {
+          if (!look) throw new Error('Say which look: dark, satellite or streets.');
+          store.sendMap({ action, look });
+        } else store.sendMap({ action });
+        return { done: true };
+      },
+    }),
+    defineTool({
+      name: 'map_tour',
+      description:
+        'Give a spoken tour of the map on the canvas, only when the user asks for one: the camera flies from stop to stop and your words are spoken at each. Write 1 to 3 vivid, true sentences per stop. It starts after you finish, so say only a few words yourself.',
+      tags: ['ui', 'canvas'],
+      effect: 'friday',
+      input: z.object({ stops: z.array(z.object({ place: z.string().max(120).describe('A place on the map'), say: z.string().min(5).max(600) })).min(1).max(20) }),
+      run: async ({ stops }) => {
+        const missing = stops.filter((s) => !onMap(store, s.place)).map((s) => s.place);
+        if (missing.length) throw new Error(`Not on the map: ${missing.join('; ')}. Places: ${store.mapPlaces.map((p) => p.name).join('; ') || 'none'}`);
+        store.sendMap({ action: 'tour', stops: stops.map(({ place, say }) => ({ ...onMap(store, place)!, say })).map(({ name, lat, lon, say }) => ({ name, lat, lon, say })) });
+        return { starting: true, note: 'Do not repeat the tour text.' };
       },
     }),
     defineTool({

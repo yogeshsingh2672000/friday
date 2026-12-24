@@ -3,6 +3,7 @@ title: Interpreter
 description: Translate live between two people who speak different languages
 example: Be my interpreter between Hindi and Tamil
 icon: globe
+effort: low
 triggers: interpreter, translate between, translate our conversation, translate for us, translate what we say
 stays: yes
 talks: yes

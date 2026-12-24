@@ -86,6 +86,7 @@ export class OpenAIClient implements LLMProvider {
         const stream = await this.client.responses.create(
           {
             model: opts.model ?? this.model,
+            ...(/^(gpt-5|o\d)/.test(opts.model ?? this.model) && { reasoning: { effort: opts.effort ?? 'low' } }),
             instructions: joinSystem(opts.system, opts.context),
             input,
             previous_response_id: previousResponseId,

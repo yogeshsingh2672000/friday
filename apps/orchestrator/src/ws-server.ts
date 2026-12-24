@@ -16,6 +16,7 @@ import {
 } from '@friday/shared';
 import type { Pipeline, PipelineEvents } from './pipeline.js';
 import type { FridayStateMachine } from './state-machine.js';
+import { placeInfo } from '@friday/tools';
 import type { CanvasStore, PermissionGate, Planner, Researcher, SkillBook, UIEventMap } from '@friday/tools';
 import type { PhoneLink } from './phone-link.js';
 import type { MeetingRecorder } from './meeting.js';
@@ -466,6 +467,18 @@ export class WSServer {
         if (msg.open === null) this.opts.canvas.close();
         else this.opts.canvas.open(msg.open);
         break;
+      case 'client.say':
+        await this.opts.pipeline.announce(`say:${msg.id}`, String(msg.text).slice(0, 700));
+        ws.send(encodeEvent({ type: 'server.said', id: msg.id }));
+        break;
+      case 'client.tour':
+        this.opts.canvas.tourPausedAt = msg.pausedAt === null ? null : String(msg.pausedAt).slice(0, 120);
+        break;
+      case 'client.place': {
+        const info = await placeInfo(String(msg.name).slice(0, 120), Number(msg.lat), Number(msg.lon)).catch(() => null);
+        ws.send(encodeEvent({ type: 'server.place', name: msg.name, info }));
+        break;
+      }
       case 'client.skill.stop':
         this.opts.skills.close();
         break;

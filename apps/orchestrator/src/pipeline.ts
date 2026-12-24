@@ -15,6 +15,9 @@ import type { STTSession } from '@friday/stt';
 import {
   AGENTS,
   AgentRouter,
+  atLeast,
+  chooseEffort,
+  type Effort,
   buildSystem,
   type AgentId,
   type LLMProvider,
@@ -58,8 +61,8 @@ export interface PipelineConfig {
   router: AgentRouter;
   gate: PermissionGate;
   createStt: (opts?: { anyLanguage?: boolean }) => STTSession;
-  canvas?: Pick<CanvasStore, 'context'>;
-  skills?: Pick<SkillBook, 'context' | 'anyLanguage' | 'skills' | 'status'>;
+  canvas?: Pick<CanvasStore, 'context' | 'asking' | 'settleQuestions'>;
+  skills?: Pick<SkillBook, 'context' | 'anyLanguage' | 'effort' | 'skills' | 'status'>;
   /** Null when the client speaks replies itself. */
   createTts: (() => TTSSession) | null;
   maxTokens: number;
@@ -93,6 +96,8 @@ export class Pipeline {
   memoryAvailable = true;
   private history: AgentMessage[] = [];
   private active: ActiveTurn | null = null;
+  /** Of the turn before, for when this one only answers its question. */
+  private lastEffort: Effort = 'low';
   private announcement: TTSSession | null = null;
 
   /** Sound that arrives while an older turn is still being stopped. */
@@ -323,6 +328,9 @@ export class Pipeline {
     ]);
     if (superseded()) return;
     const agent = AGENTS[agentId];
+    const canvas = this.cfg.canvas?.context(turnId);
+    const effort = await this.pickEffort(turnId, userText);
+    this.cfg.canvas?.settleQuestions();
 
     this.history.push({ role: 'user', content: userText, ts: Date.now() });
 
@@ -349,9 +357,10 @@ export class Pipeline {
       const stream = this.cfg.llm.run({
         model: agent.model,
         system: buildSystem(agent),
-        context: [this.situation(), memorySnippet, this.cfg.canvas?.context(turnId), skill || this.otherSkills()].filter(Boolean).join('\n\n'),
+        context: [this.situation(), memorySnippet, canvas, skill || this.otherSkills()].filter(Boolean).join('\n\n'),
         messages,
         temperature: agent.temperature,
+        effort,
         maxTokens: agent.maxTokens ?? this.cfg.maxTokens,
         tools,
         registry: this.cfg.registry,
@@ -413,6 +422,20 @@ export class Pipeline {
       ? ''
       : '\nLong-term memory is locked. memory_recall and memory_remember will ask the user to unlock it.';
     return `Now: ${now} (${zone}).${locked}`;
+  }
+
+  private async pickEffort(turnId: string, userText: string): Promise<Effort> {
+    const skill = this.cfg.skills?.effort;
+    // Answers to Friday's own questions belong to the request before; their wording says nothing.
+    const wanted = this.cfg.canvas?.asking ? this.lastEffort : chooseEffort(userText);
+    const effort = skill === 'low' ? 'low' : atLeast(wanted, skill ?? 'low');
+    this.lastEffort = effort;
+    log.info({ turnId, effort }, 'effort');
+    if (effort !== 'low') {
+      const label = effort === 'high' ? 'Thinking hard about this one' : 'Taking a little more care';
+      await this.step(turnId, { id: 'effort', label, status: 'done' });
+    }
+    return effort;
   }
 
   private otherSkills(): string {

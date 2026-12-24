@@ -1,5 +1,5 @@
 import { defineTool, z, type AnyToolDefinition } from '@friday/llm';
-import type { Canvas, EventBus } from '@friday/shared';
+import type { Canvas, EventBus, MapCommand } from '@friday/shared';
 import { assertPublicHost } from './safe-get.js';
 
 export interface UIEventMap {
@@ -9,6 +9,7 @@ export interface UIEventMap {
   'ui.show_draft': { id: string; title: string; to?: string; subject?: string; body: string };
   'ui.show_report': { id: string; title: string; body: string; sources: Array<{ title: string; url: string }> };
   'ui.canvas': { canvas: Canvas | null };
+  'ui.map': MapCommand;
   'ui.show_file': { id: string; name: string; mime: string; base64: string; bytes: number };
   'ui.sound': { sound: 'off' | 'rain' | 'ocean' | 'wind' | 'brown_noise' | 'white_noise'; minutes?: number };
   'ui.clear': { id?: string };

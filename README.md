@@ -39,6 +39,9 @@ Friday is a small, opinionated platform for building a voice-first assistant on 
 - **Real interruption** — start speaking while Friday is talking and the LLM stream, the speech synth and the audio playback all stop within milliseconds.
 - **Thought bubble**: while Friday works, a small bubble beside the hologram shows the current step and its time, then fades. Click it for every step with its input and result.
 - **Canvas**: tables, charts, maps, timelines, diagrams, drawings and money sliders appear in the middle while Friday talks. Say "remove the second one" to change it. The last few stay in Display.
+- **3D map**: Friday flies you from place to place over real buildings and hills, with real walking and driving routes. Ask for a tour and it tells you about each stop. Click a stop for a photo and a short text, or a day in the plan to go there.
+- **Questions with options**: when a choice changes the result, Friday asks on the canvas and you click, type or say the answer.
+- **Effort that fits the question**: quick questions are answered at once; hard ones get more thinking time.
 - **Skills**: cooking, lessons, an interpreter, travel, shopping, government services, fact checks, decisions, role play, focus, games and more. Each is one text file in [`skills/`](skills/README.md), so you can add your own.
 - **Talk over Friday**: after a spoken question the microphone stays open, on this computer only, so you can interrupt by speaking. With "Keep listening" it stays open for a whole session.
 - **On your phone**: turn it on with the phone button, scan the code, and use Friday from the same Wi-Fi.
@@ -61,7 +64,7 @@ Friday asks on screen before it reads anything personal: memory, email, calendar
 
 **The phone link** is off until you turn it on at the computer. A phone needs the 8-digit code from the screen (valid 5 minutes, one phone, 8 tries), is remembered for 30 days, and can be forgotten at any time. The connection is encrypted with a certificate this computer made itself, which is why the phone shows a warning. A phone can never give a permission.
 
-**Place names** on a map go to photon.komoot.io, and the map pictures come from OpenStreetMap.
+**Maps** use free public services: OpenFreeMap (map), EOX (satellite), Amazon open data (hills), photon.komoot.io and Wikipedia (places and photos), routing.openstreetmap.de (routes). They receive the place names and the area you look at, never your own location. The satellite pictures are for non-commercial use only (CC BY-NC-SA 4.0).
 
 What Friday reads is sent to the LLM provider you chose, because that is what answers you. Your own reminders, watched pages and practice scores are Friday's notes and need no permission. They are stored unencrypted in `.data/`, with memory and meeting notes, and are ignored by git.
 

@@ -105,6 +105,17 @@ on `Pipeline` and call it.
 - SVG from the model is shown only as an `<img>`, never inserted into the page.
 - Money formulas live in [`money.ts`](packages/shared/src/money.ts), used by both the tool and the sliders. `income_tax` names its year; check the slabs after each Budget.
 
+### Map
+- [`Map3D.tsx`](apps/renderer/src/ui/canvas/Map3D.tsx) (MapLibre, loaded only when a map opens) with [`SimpleMap.tsx`](apps/renderer/src/ui/canvas/SimpleMap.tsx) as the fallback. Everything that moves it goes through [`map-bus.ts`](apps/renderer/src/lib/map-bus.ts).
+- [`tour.ts`](apps/renderer/src/lib/tour.ts) runs in the page, not in the model, so the camera waits for the voice. Any new turn pauses it.
+- Hills and buildings switch themselves off when frames get slow; the hologram draws less while the camera flies.
+- The map services are free and shared: ask for few places at a time ([`canvas.ts`](packages/tools/src/canvas.ts)) and at most one route a second ([`routes.ts`](packages/tools/src/routes.ts)).
+- The satellite pictures (EOX) are licensed for non-commercial use. Replace them before any commercial use.
+
+### Effort and questions
+- [`effort.ts`](packages/llm/src/effort.ts) picks low, medium or high from the words of the message; a skill can set a minimum. The Claude CLI changes it on the waiting process with an `apply_flag_settings` control request.
+- `ask_user` puts questions on the canvas. The next message counts as the answer: `settleQuestions()` removes them.
+
 ### Skills
 - [`skills/*.md`](skills/README.md) are instructions only. `SkillBook.context()` picks one from its `triggers` in code, so it costs no model call. Keep triggers specific: "should i" would match half of all questions.
 

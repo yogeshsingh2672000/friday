@@ -3,6 +3,7 @@ title: Posters and drawings
 description: Design a poster, logo, icon, card or illustration as a drawing
 example: Make a poster for a school science fair
 icon: pen
+effort: medium
 triggers: poster for, make a poster, design a poster, make a logo, design a logo, draw me a picture, invitation card, greeting card, illustration of
 ---
 - Draw it yourself as SVG in a canvas `drawing` block. Use picture_create only if it exists and they want something photographic or painted.

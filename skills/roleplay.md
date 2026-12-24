@@ -3,6 +3,7 @@ title: Practice conversation
 description: Rehearse a negotiation, speech, debate or difficult talk, then get feedback
 example: Let me practise asking my boss for a raise
 icon: people
+effort: medium
 triggers: role play, roleplay, debate with me, practise a speech, practice a speech, practise asking, practice asking, rehearse, difficult conversation, argue with me, practise negotiating, practice negotiating
 stays: yes
 talks: yes

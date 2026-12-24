@@ -35,6 +35,9 @@ const TOOL_LABELS: Record<string, string> = {
   canvas_show: 'Draw on the canvas',
   canvas_edit: 'Change the canvas',
   canvas_close: 'Close the canvas',
+  ask_user: 'Ask you something',
+  map_move: 'Move the map',
+  map_tour: 'Prepare the tour',
   money_calculate: 'Work out the money',
   run_code: 'Run a small program',
   file_make: 'Make a file',
@@ -126,6 +129,10 @@ export function describeToolInput(name: string, preview: string): string {
     case 'watch_page':
     case 'ui_show_image':
       return input?.url ?? '';
+    case 'ask_user':
+      return (input?.questions ?? []).map((q: any) => q.question).join(' ');
+    case 'map_tour':
+      return count(input?.stops, 'stop');
     case 'canvas_show':
     case 'file_make':
     case 'draft_show':
@@ -166,6 +173,12 @@ export function describeToolOutput(name: string, preview: string): string {
     case 'canvas_show':
     case 'canvas_edit':
       return output.notes?.length ? output.notes.join('. ') : 'On the canvas';
+    case 'ask_user':
+      return 'Waiting for your answer';
+    case 'map_move':
+      return 'Done';
+    case 'map_tour':
+      return 'Starting';
     case 'money_calculate':
       return output.result ?? 'Done';
     case 'run_code':

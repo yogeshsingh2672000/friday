@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { unzipSync, strFromU8 } from 'fflate';
-import { isSimple, ToolRegistry } from '@friday/llm';
+import { chooseEffort, isSimple, ToolRegistry } from '@friday/llm';
 import { CALCS, calcValues, CancellationSource, emi, EventBus, incomeTax, rankOptions } from '@friday/shared';
 import { FallbackSTTSession, type STTEvent, type STTListener, type STTSession } from '@friday/stt';
-import { blockSchema, buildCanvasTools, buildCodeTools, CanvasStore, makeFile, parseSkill, PermissionGate, Planner, runCode, SkillBook, type UIEventMap } from '@friday/tools';
+import { blockSchema, buildCanvasTools, buildCodeTools, CanvasStore, distanceKm, findLegs, guessMode, makeFile, parseSkill, PermissionGate, Planner, runCode, SkillBook, type UIEventMap } from '@friday/tools';
 import { InterruptionDetector } from '../../renderer/src/lib/interruption.js';
 import { lanAddress, PhoneLink } from './phone-link.js';
 
@@ -297,5 +297,82 @@ describe('talking over Friday', () => {
   it('ignores a cough while thinking, but not a sentence', () => {
     expect(room(false, () => 0, (i) => (i > 100 && i < 110 ? 0.2 : 0)).at).toBe(-1);
     expect(room(false, () => 0, (i) => (i > 100 ? 0.08 : 0)).at).toBeGreaterThan(100);
+  });
+});
+
+describe('effort', () => {
+  it('thinks longer only when the question needs it', () => {
+    const quick = ['What time is it?', 'next', 'Set a timer for 12 minutes', 'What is the capital of Peru?', 'Remind me to call mom at 5', 'go on', 'hi', 'Show me the news'];
+    const some = ['Compare electric and petrol scooters for me', 'Why does the sea look blue on some days only?', 'Write a polite email to my landlord about the tap'];
+    const hard = ['Analyse the trade-offs of these two designs', 'Think carefully: is this contract fair?', 'Plan a trip from Delhi for 5 people, under 1 lakh, between 3 and 9 April, without flights'];
+    for (const q of quick) expect(chooseEffort(q), q).toBe('low');
+    for (const q of some) expect(chooseEffort(q), q).toBe('medium');
+    for (const q of hard) expect(chooseEffort(q), q).toBe('high');
+  });
+});
+
+describe('questions on the canvas', () => {
+  const questions = [{ question: 'When?', options: [{ label: 'April' }, { label: 'May' }] }];
+  it('sit on top of what is there and go with the next message', async () => {
+    const { canvas, call } = setup();
+    await call('canvas_show', { title: 'Trip', blocks: [{ type: 'text', id: 'a', text: 'x' }] });
+    expect(await call('ask_user', { questions })).toMatchObject({ ok: true });
+    expect(canvas.asking).toBe(true);
+    expect(canvas.current).toMatchObject({ title: 'Trip', blocks: [{ type: 'questions' }, { id: 'a' }] });
+    canvas.settleQuestions();
+    expect(canvas.current?.blocks.map((b) => b.id)).toEqual(['a']);
+  });
+  it('leave nothing behind when they were alone', async () => {
+    const { canvas, seen, call } = setup();
+    await call('ask_user', { questions });
+    const { id } = canvas.current!;
+    canvas.settleQuestions();
+    expect(canvas.current).toBeNull();
+    expect(seen).toContainEqual(['ui.clear', { id }]);
+    expect(await call('ask_user', { questions: [{ question: 'When?', options: [{ label: 'only one' }] }] })).toMatchObject({ ok: false });
+  });
+});
+
+describe('map', () => {
+  const rome = { lat: 41.9, lon: 12.49 };
+  const florence = { lat: 43.77, lon: 11.25 };
+  const place = { name: 'Rome, Italy', ...rome, day: 1 };
+  it('follows real roads, and says when it only guesses', async () => {
+    const asked: string[] = [];
+    const get = async (url: string) => {
+      asked.push(url);
+      return { routes: [{ legs: [{ distance: 900, duration: 700, steps: [{ geometry: { coordinates: [[12.49, 41.9], [12.48, 41.905]] } }] }] }] };
+    };
+    const legs = await findLegs([rome, { lat: 41.905, lon: 12.48 }, { ...florence, by: 'train', day: 2 }], 3000, get);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('routed-foot');
+    expect(legs[0]).toMatchObject({ mode: 'walk', exact: true, km: 0.9, minutes: 12 });
+    expect(legs[1]).toMatchObject({ mode: 'train', exact: false, day: 2 });
+    expect(legs[1]!.km).toBeGreaterThan(230);
+  });
+  it('still draws a line when the service is down', async () => {
+    const legs = await findLegs([rome, { lat: 41.95, lon: 12.55 }], 1000, async () => { throw new Error('down'); });
+    expect(legs[0]).toMatchObject({ mode: 'drive', exact: false });
+    expect(legs[0]!.line.length).toBeGreaterThan(2);
+  });
+  it('knows distances and does not jump at the date line', async () => {
+    expect(distanceKm(rome, florence)).toBeCloseTo(231, -1);
+    expect([1, 100, 900].map(guessMode)).toEqual(['walk', 'drive', 'flight']);
+    const [leg] = await findLegs([{ lat: 35.6, lon: 139.7 }, { lat: 37.8, lon: -122.4 }], 500, async () => ({}));
+    const jumps = leg!.line.slice(1).map((p, i) => Math.abs(p[0] - leg!.line[i]![0]));
+    expect(Math.max(...jumps)).toBeLessThan(20);
+  });
+  it('moves and tours only over a map that is there', async () => {
+    const { canvas, seen, call } = setup();
+    expect(await call('map_move', { action: 'overview' })).toMatchObject({ ok: false });
+    canvas.put({ id: 'm', title: 'Italy', blocks: [{ id: 'map', type: 'map', places: [place, { name: 'Florence, Italy', ...florence }] }] }, 't');
+    expect(await call('map_move', { action: 'go', place: 'florence' })).toMatchObject({ ok: true });
+    expect(seen.at(-1)).toEqual(['ui.map', { action: 'go', name: 'Florence, Italy', ...florence }]);
+    expect(await call('map_tour', { stops: [{ place: 'Milan', say: 'The city of fashion.' }] })).toMatchObject({ ok: false, error: expect.stringContaining('Rome') });
+    expect(await call('map_tour', { stops: [{ place: 'Rome', say: 'The eternal city.' }] })).toMatchObject({ ok: true });
+    expect(seen.at(-1)).toEqual(['ui.map', { action: 'tour', stops: [{ name: 'Rome, Italy', ...rome, say: 'The eternal city.' }] }]);
+    canvas.tourPausedAt = 'Rome, Italy';
+    expect(canvas.context('t')).toContain('continue_tour');
+    expect(canvas.context('t')).not.toContain('41.9');
   });
 });

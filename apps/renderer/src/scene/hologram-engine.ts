@@ -517,6 +517,8 @@ export class HologramEngine {
       ctx.arc(x, y, 6 + Math.sin(this.time * 6) * 1.5, 0, TAU);
       ctx.fillStyle = this.paint(0.9, 0.3);
       ctx.fill();
+      // Beside a canvas the ball is too small to have room for words.
+      if (Math.min(width, height) < 220) return;
       ctx.textAlign = c >= 0 ? 'left' : 'right';
       ctx.fillStyle = this.paint(1, 0.5);
       ctx.fillText(toolLabel(tool.name), x + (c >= 0 ? 14 : -14), y);

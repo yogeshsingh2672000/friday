@@ -1,5 +1,6 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { CALCS, calcValues, rankOptions, type CanvasBlock } from '@friday/shared';
+import { CALCS, calcValues, rankOptions, type CanvasBlock, type MapPlace } from '@friday/shared';
+import { moveMap } from '../../lib/map-bus';
 import type { Controller } from '../../lib/controller';
 import { useFridayStore } from '../../lib/state-store';
 import { saveUrl } from '../../lib/download';
@@ -31,6 +32,7 @@ export function CanvasView({ controller }: { controller: Controller | null }) {
   }, [blocks]);
 
   if (!canvas) return null;
+  const places = canvas.blocks.flatMap((b) => (b.type === 'map' ? b.places : []));
   return (
     <section className="glass canvas" aria-label={canvas.title} onPointerMove={trackLight}>
       <header>
@@ -42,12 +44,12 @@ export function CanvasView({ controller }: { controller: Controller | null }) {
           <Icon name="close" size={16} />
         </button>
       </header>
-      <div ref={body} className="scroll blocks" key={canvas.id}>
+      <div ref={body} className="scroll blocks" key={canvas.id} data-map={places.length === 0 ? undefined : canvas.blocks.length > 1 ? 'beside' : 'full'}>
         {canvas.blocks.map((b) => (
           <div key={b.id} className="block" data-block={b.id} data-type={b.type}>
             {b.title && <h3>{b.title}</h3>}
             <Guard>
-              <Block block={b} />
+              <Block block={b} places={places} controller={controller} />
             </Guard>
           </div>
         ))}
@@ -67,15 +69,15 @@ class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   }
 }
 
-function Block({ block }: { block: CanvasBlock }) {
+function Block({ block, places, controller }: { block: CanvasBlock; places: MapPlace[]; controller: Controller | null }) {
   switch (block.type) {
     case 'text': return <p className="prose">{block.text}</p>;
     case 'table': return <Table block={block} />;
     case 'chart': return <Chart block={block} />;
-    case 'timeline':
-      return <ol className="timeline">{block.items.map((t, i) => <li key={i}><time>{t.when}</time><div><b>{t.title}</b>{t.detail && <p>{t.detail}</p>}</div></li>)}</ol>;
+    case 'timeline': return <Timeline block={block} places={places} />;
+    case 'questions': return <Questions key={JSON.stringify(block)} block={block} controller={controller} />;
     case 'steps': return <Steps block={block} />;
-    case 'map': return <MapBlock key={block.places.map((p) => p.name).join()} block={block} />;
+    case 'map': return <MapBlock block={block} controller={controller} />;
     case 'diagram': return <Diagram block={block} />;
     case 'drawing': return <Drawing block={block} />;
     case 'picture':
@@ -89,6 +91,76 @@ function Block({ block }: { block: CanvasBlock }) {
     case 'calculator': return <Calculator key={JSON.stringify(block)} block={block} />;
     case 'breathing': return <Breathing key={JSON.stringify(block)} block={block} />;
   }
+}
+
+/** Places an entry is about: the one it names, or all of its day. */
+function placesOf(item: Of<'timeline'>['items'][number], places: MapPlace[]): number[] {
+  const plain = (s: string) => s.toLowerCase().split(',')[0].trim();
+  const all = places.map((_, i) => i);
+  if (item.place) {
+    const named = all.filter((i) => plain(places[i].name) === plain(item.place!));
+    if (named.length) return named.slice(0, 1);
+  }
+  const text = `${item.title} ${item.detail ?? ''}`.toLowerCase();
+  const said = all.filter((i) => plain(places[i].name).length > 3 && text.includes(plain(places[i].name)));
+  if (said.length) return said;
+  const day = Number(/\bday\s*(\d+)/i.exec(item.when)?.[1]);
+  return day ? all.filter((i) => places[i].day === day) : [];
+}
+
+function Timeline({ block, places }: { block: Of<'timeline'>; places: MapPlace[] }) {
+  return (
+    <ol className="timeline">
+      {block.items.map((t, i) => {
+        const at = placesOf(t, places);
+        const body = <><b>{t.title}</b>{t.detail && <p>{t.detail}</p>}</>;
+        const go = () => (at.length === 1 ? moveMap({ action: 'go', ...places[at[0]] }) : moveMap({ action: 'days', places: at }));
+        return <li key={i}><time>{t.when}</time>{at.length ? <button type="button" title="Show on the map" onClick={go}>{body}</button> : <div>{body}</div>}</li>;
+      })}
+    </ol>
+  );
+}
+
+function Questions({ block, controller }: { block: Of<'questions'>; controller: Controller | null }) {
+  const [chosen, setChosen] = useState<string[][]>(() => block.items.map(() => []));
+  const [other, setOther] = useState<string[]>(() => block.items.map(() => ''));
+  const connected = useFridayStore((s) => s.connected);
+  const answer = (i: number, picks = chosen[i]) => [...picks, other[i].trim()].filter(Boolean).join(', ');
+  const single = block.items.length === 1;
+  const send = (picks = chosen) => {
+    const said = block.items.map((q, i) => (single ? answer(i, picks[i]) : `${q.question} ${answer(i, picks[i]) || 'You decide'}`));
+    controller?.sendText(said.join('\n'));
+  };
+  const pick = (i: number, label: string) => {
+    const has = chosen[i].includes(label);
+    const next = chosen.map((c, k) => (k !== i ? c : block.items[i].many ? (has ? c.filter((l) => l !== label) : [...c, label]) : has ? [] : [label]));
+    setChosen(next);
+    // One question with one answer needs no second click.
+    if (single && !block.items[i].many && !has && !other[i].trim()) send(next);
+  };
+  const some = block.items.some((_, i) => answer(i));
+  return (
+    <form className="questions" onSubmit={(e) => { e.preventDefault(); if (some) send(); }}>
+      {block.items.map((q, i) => (
+        <fieldset key={i}>
+          <legend>{q.question}{q.many && <small>Choose any</small>}</legend>
+          <div className="options">
+            {q.options.map((o) => (
+              <button key={o.label} type="button" aria-pressed={chosen[i].includes(o.label)} disabled={!connected} onClick={() => pick(i, o.label)}>
+                <b>{o.label}</b>
+                {o.detail && <small>{o.detail}</small>}
+              </button>
+            ))}
+            <input value={other[i]} placeholder="Something else" aria-label={`Other answer: ${q.question}`} onChange={(e) => setOther(other.map((v, k) => (k === i ? e.target.value : v)))} />
+          </div>
+        </fieldset>
+      ))}
+      <footer>
+        {(!single || block.items[0].many || other[0].trim()) && <button type="submit" className="btn strong" disabled={!some || !connected}>Send</button>}
+        <button type="button" className="btn" disabled={!connected} onClick={() => controller?.sendText('You decide what fits best')}>You decide</button>
+      </footer>
+    </form>
+  );
 }
 
 function Table({ block }: { block: Of<'table'> }) {

@@ -109,6 +109,11 @@ export class ClaudeCliClient implements LLMProvider {
       proc.tools.active = { registry, ctx: { ...toolContext, signal } };
     }
     try {
+      // The waiting process was started with low effort; this changes it without a restart.
+      if (opts.effort && opts.effort !== 'low') {
+        const request = { subtype: 'apply_flag_settings', settings: { effortLevel: opts.effort } };
+        proc.child.write(JSON.stringify({ type: 'control_request', request_id: 'effort', request }) + '\n');
+      }
       await this.exchange(proc, buildPrompt(opts), push, signal);
     } catch (err) {
       if (token?.isCancelled) throw new CancellationError(token.reason);

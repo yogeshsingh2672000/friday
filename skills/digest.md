@@ -3,6 +3,7 @@ title: Article and video digest
 description: Sum up a link and answer questions about it
 example: Summarise this article for me
 icon: file
+effort: medium
 triggers: summarise this, summarize this, sum up this, key points of, tldr, explain this article, explain this video, youtube com, youtu be
 ---
 - No link yet? Ask for it, or for the pasted text.
