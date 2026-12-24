@@ -42,7 +42,7 @@ export interface Settings {
   voice: boolean;
   sounds: boolean;
   conversation: boolean;
-  /** Show the live activity while Friday works. */
+  /** Show the thought bubble while Friday works. */
   activity: boolean;
   /** Listen for "Friday" without a click. Off until the user turns it on. */
   handsFree: boolean;
@@ -54,7 +54,6 @@ export type PopupName = 'help' | 'data' | 'upcoming' | 'meeting';
 export type Mode = 'offline' | 'idle' | 'listening' | 'thinking' | 'working' | 'speaking' | 'error';
 
 const SETTINGS_KEY = 'friday.settings';
-const CPU_HISTORY = 40;
 const MAX_MESSAGES = 200;
 
 function loadSettings(): Settings {
@@ -85,7 +84,6 @@ export interface FridayUIState {
   /** Why the server's voice is not being used right now. */
   voiceProblem: string | null;
   system: SystemSample | null;
-  cpuHistory: number[];
   firstWordMs: number | null;
   roundTripMs: number | null;
   settings: Settings;
@@ -105,8 +103,6 @@ export interface FridayUIState {
   availableTools: Array<{ name: string; description: string }>;
   memoryAvailable: boolean | null;
   activity: Activity | null;
-  activityWindow: Window | null;
-  activityPopup: boolean;
 
   patch: (p: Partial<FridayUIState>) => void;
   /** Add to this turn's message for `role`, creating it if needed. */
@@ -135,7 +131,6 @@ export const useFridayStore = create<FridayUIState>((set) => ({
   voice: null,
   voiceProblem: null,
   system: null,
-  cpuHistory: [],
   firstWordMs: null,
   roundTripMs: null,
   settings: loadSettings(),
@@ -153,8 +148,6 @@ export const useFridayStore = create<FridayUIState>((set) => ({
   availableTools: [],
   memoryAvailable: null,
   activity: null,
-  activityWindow: null,
-  activityPopup: false,
 
   patch: (p) => set(p),
   appendMessage: (turnId, role, text, separator = '') =>
@@ -178,7 +171,7 @@ export const useFridayStore = create<FridayUIState>((set) => ({
       return { tools: tools.slice(-20) };
     }),
   pushSystem: (system) =>
-    set((s) => ({ system, cpuHistory: [...s.cpuHistory, system.cpu].slice(-CPU_HISTORY) })),
+    set({ system }),
   pushCard: (c) => set((s) => ({ cards: [...s.cards.slice(-8), c] })),
   clearCards: (id) => set((s) => ({ cards: id ? s.cards.filter((c) => c.id !== id) : [] })),
   toggle: (key) =>

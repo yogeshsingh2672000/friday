@@ -37,7 +37,7 @@ Friday is a small, opinionated platform for building a voice-first assistant on 
 - **Native tool use** — Claude can call local functions (system info, math, HTTP fetch, UI cards, memory read/write) via the Anthropic SDK's tool API.
 - **Persistent memory** — facts worth keeping are saved on this computer and found again by meaning, once you allow it.
 - **Real interruption** — start speaking while Friday is talking and the LLM stream, the speech synth and the audio playback all stop within milliseconds.
-- **Live activity**: while Friday works, a small always-on-top window (Chrome and Edge) lists each step with its input, result and time, then closes itself. Elsewhere it is a pop-up in the page.
+- **Thought bubble**: while Friday works, a small bubble beside the hologram shows the current step and its time, then fades. Click it for every step with its input and result.
 - **"?"** lists what Friday can do, with examples to click.
 - **An interactive hologram**: drag it to spin, click it to talk or stop. It moves with your microphone and with each word Friday speaks, changes colour by state (blue listening, amber thinking and speaking, red on error), and shows running tools. Drawn on a 2D canvas that lowers its own detail if frames run long. The original Three.js scene is still in the repo.
 - **Few requirements** — an LLM provider and a Sarvam or Deepgram key. Everything else is optional.

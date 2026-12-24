@@ -69,7 +69,7 @@ function doneThinking(): void {
   }));
 }
 
-/** Records what Friday does during one turn, for the live activity window. */
+/** Records what Friday does during one turn, for the thought bubble. */
 export const activity = {
   begin(question?: string): void {
     useFridayStore.setState({

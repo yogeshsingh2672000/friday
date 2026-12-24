@@ -105,7 +105,7 @@ export function Dock({ controller }: { controller: Controller | null }) {
         <Toggle on={settings.handsFree} icon="ear" label='Hands-free: say "Friday"' onClick={() => controller?.toggleHandsFree()} />
         <Toggle on={settings.voice} icon="voice" offIcon="voiceOff" label="Friday's voice" onClick={() => controller?.toggleVoice()} />
         <Toggle on={settings.sounds} icon="sounds" label="Sound effects" onClick={() => toggle('sounds')} />
-        <Toggle on={settings.activity} icon="activity" label="Live activity" onClick={() => controller?.toggleActivity()} />
+        <Toggle on={settings.activity} icon="activity" label="Thought bubble" onClick={() => toggle('activity')} />
         <Toggle on={settings.conversation} icon="chat" label="Conversation" onClick={() => toggle('conversation')} />
         <MeetingButton controller={controller} />
         <button

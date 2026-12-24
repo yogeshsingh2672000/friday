@@ -8,7 +8,7 @@ import { Conversation } from './ui/Conversation';
 import { Caption } from './ui/Caption';
 import { Dock } from './ui/Dock';
 import { CommandPalette } from './ui/CommandPalette';
-import { ActivityWindow } from './ui/ActivityWindow';
+import { ThoughtBubble } from './ui/ThoughtBubble';
 import { Alerts } from './ui/Alerts';
 import { MeetingBar } from './ui/Meeting';
 import { PermissionPrompt } from './ui/PermissionPrompt';
@@ -147,7 +147,10 @@ export function App() {
         <DisplayPanel />
       </aside>
       <main>
-        <Hologram controller={controller} />
+        <div className="stage">
+          <Hologram controller={controller} />
+          <ThoughtBubble />
+        </div>
         <Caption />
       </main>
       <aside className="right">
@@ -173,7 +176,6 @@ export function App() {
       <PermissionPrompt controller={controller} />
       <Reader />
       <CommandPalette controller={controller} />
-      <ActivityWindow controller={controller} />
     </div>
   );
 }

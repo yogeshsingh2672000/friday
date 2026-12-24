@@ -35,7 +35,7 @@ function Palette({ controller }: { controller: Controller | null }) {
       { label: settings.voice ? "Mute Friday's voice" : "Unmute Friday's voice", icon: settings.voice ? 'voiceOff' : 'voice', run: () => controller?.toggleVoice() },
       { label: settings.sounds ? 'Turn sound effects off' : 'Turn sound effects on', icon: 'sounds', run: () => toggle('sounds') },
       { label: settings.conversation ? 'Hide conversation' : 'Show conversation', icon: 'chat', run: () => toggle('conversation') },
-      { label: settings.activity ? 'Turn live activity off' : 'Turn live activity on', icon: 'activity', run: () => controller?.toggleActivity() },
+      { label: settings.activity ? 'Hide the thought bubble' : 'Show the thought bubble', icon: 'activity', run: () => toggle('activity') },
       { label: 'See what Friday can do', icon: 'sparkle', keys: '?', run: () => patch({ popup: 'help' }) },
       { label: settings.handsFree ? 'Turn hands-free off' : 'Turn hands-free on', icon: 'ear', run: () => controller?.toggleHandsFree() },
       { label: 'See and change what Friday may read', icon: 'shield', run: () => patch({ popup: 'data' }) },

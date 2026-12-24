@@ -51,9 +51,9 @@ const TAU = Math.PI * 2;
 const DEPTHS = 4;
 const TICKS = BANDS * 4;
 const ORBITS = [
-  { tilt: 1.15, roll: 0.35, radius: 1.3, speed: 0.55, gaps: 3 },
-  { tilt: 1.35, roll: -0.8, radius: 1.42, speed: -0.38, gaps: 2 },
-  { tilt: 0.95, roll: 1.9, radius: 1.54, speed: 0.27, gaps: 5 },
+  { tilt: 1.15, roll: 0.35, radius: 1.2, speed: 0.55, gaps: 3 },
+  { tilt: 1.35, roll: -0.8, radius: 1.31, speed: -0.38, gaps: 2 },
+  { tilt: 0.95, roll: 1.9, radius: 1.42, speed: 0.27, gaps: 5 },
 ];
 
 const ease = (from: number, to: number, rate: number, dt: number) =>
@@ -253,7 +253,7 @@ export class HologramEngine {
   }
 
   private get radius(): number {
-    return Math.min(this.width, this.height) * 0.27 * this.look.size;
+    return Math.min(this.width, this.height) * 0.315 * this.look.size;
   }
 
   /** Rotate a unit-space point and project it to canvas pixels. */
@@ -433,7 +433,7 @@ export class HologramEngine {
   }
 
   private get dialRadius(): number {
-    return Math.min(this.width, this.height) * 0.43;
+    return Math.min(this.width, this.height) * 0.47;
   }
 
   /** Outer dial: a live spectrum, mirrored so it reads the same on both sides. */
@@ -449,7 +449,7 @@ export class HologramEngine {
       const mirrored = i < half ? i : TICKS - 1 - i;
       const band = bands[Math.min(BANDS - 1, Math.floor((mirrored / half) * BANDS))];
       const angle = (i / TICKS) * TAU + Math.PI / 2;
-      const length = (i % 8 === 0 ? 7 : 3) + band * 34;
+      const length = (i % 8 === 0 ? 7 : 3) + band * 20;
       const c = Math.cos(angle);
       const s = Math.sin(angle);
       ctx.moveTo(cx + c * r, cy + s * r);
@@ -494,7 +494,8 @@ export class HologramEngine {
     ctx.font = '500 13px "Saira Variable", sans-serif';
     ctx.textBaseline = 'middle';
     running.slice(-4).forEach((tool, i, all) => {
-      const angle = -Math.PI / 5 + (i / all.length) * TAU + Math.sin(this.time * 0.8 + i) * 0.05;
+      // Starts low on the right; the thought bubble is at the top right.
+      const angle = Math.PI / 5 + (i / all.length) * TAU + Math.sin(this.time * 0.8 + i) * 0.05;
       const c = Math.cos(angle);
       const s = Math.sin(angle);
       const r = this.dialRadius - 26;

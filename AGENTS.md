@@ -94,10 +94,8 @@ on `Pipeline` and call it.
 - The server goes `idle` when the text is done, while browser speech is still playing. UI code must use `useMode()` / `deriveMode()` from `state-store.ts`, not `phase`, to know what Friday is doing.
 - Conversation text lives in memory only. `localStorage` holds the voice/sound/panel switches and nothing else.
 
-### Live activity
-- [`activity.ts`](apps/renderer/src/lib/activity.ts) records one turn's steps from tool, text and `server.step` events. [`activity-window.ts`](apps/renderer/src/lib/activity-window.ts) shows them in a Document Picture-in-Picture window, or an in-page pop-up when that cannot open.
-- `requestWindow()` needs a fresh click or key press. Call `openActivity()` synchronously from the action, never after an `await`.
-- In the separate window use `win.setTimeout` / `win.setInterval`; the Friday tab's own timers are throttled while it is hidden.
+### Thought bubble
+- [`activity.ts`](apps/renderer/src/lib/activity.ts) records one turn's steps from tool, text and `server.step` events. [`ThoughtBubble.tsx`](apps/renderer/src/ui/ThoughtBubble.tsx) shows the current one beside the ball, and all of them when clicked.
 - The "?" list is built from the tools in `server.hello`. A new tool shows up by itself; add it to `ABILITIES` in `Abilities.tsx` for a friendlier entry.
 
 ### Permissions for personal data

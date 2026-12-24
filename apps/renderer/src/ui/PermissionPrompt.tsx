@@ -9,7 +9,7 @@ import { Icon } from './icons';
  * The only way to give a permission: a click here or in "Your data". Nothing
  * said, typed or written by the model can press these buttons.
  */
-export function PermissionPrompt({ controller, win = window }: { controller: Controller | null; win?: Window }) {
+export function PermissionPrompt({ controller }: { controller: Controller | null }) {
   const ask = useFridayStore((s) => s.asks[0]);
   const screen = useFridayStore((s) => s.screenAsk);
   const llm = useFridayStore((s) => s.llm);
@@ -19,9 +19,9 @@ export function PermissionPrompt({ controller, win = window }: { controller: Con
   useEffect(() => {
     if (!until) return;
     setNow(Date.now());
-    const timer = win.setInterval(() => setNow(Date.now()), 500);
-    return () => win.clearInterval(timer);
-  }, [until, win]);
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [until]);
 
   if (!until) return null;
   const left = Math.max(0, Math.ceil((until - now) / 1000));

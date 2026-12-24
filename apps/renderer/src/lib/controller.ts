@@ -6,7 +6,6 @@ import { BrowserTTS } from './browser-tts';
 import { markWord, signals } from './signals';
 import { playCue } from './sounds';
 import { activity } from './activity';
-import { closeActivity, openActivity } from './activity-window';
 import { MeetingAudio, type MeetingSource } from './meeting';
 import { takeScreenPicture } from './screen';
 
@@ -106,7 +105,6 @@ export class Controller {
   }
 
   async stop() {
-    closeActivity();
     clearTimeout(this.followUpTimer);
     this.meeting.stop();
     this.browserTts?.cancel();
@@ -135,7 +133,6 @@ export class Controller {
   /** Start listening. Anything Friday is saying or doing is interrupted. */
   talk() {
     if (!store().connected) return;
-    void openActivity();
     void this.audio.manualStart();
   }
 
@@ -178,7 +175,6 @@ export class Controller {
     this.voiceTurn = false;
     playCue('sent');
     activity.begin(text.trim());
-    void openActivity();
     this.ws.send({ type: 'client.text', text: text.trim() });
     return true;
   }
@@ -187,12 +183,6 @@ export class Controller {
     store().toggle('voice');
     this.announceVoice();
     if (!store().settings.voice) this.hush();
-  }
-
-  toggleActivity() {
-    store().toggle('activity');
-    if (!store().settings.activity) closeActivity();
-    else if (!['idle', 'offline', 'error'].includes(deriveMode(store()))) void openActivity();
   }
 
   // ---- permissions, screen, reminders, meetings -------------------------
@@ -357,7 +347,6 @@ export class Controller {
     store().patch({ lastError: null, hint: null, partial: '', listeningSince: Date.now() });
     playCue('wake');
     activity.begin();
-    void openActivity();
   }
 
   private handleConnection(connected: boolean) {
