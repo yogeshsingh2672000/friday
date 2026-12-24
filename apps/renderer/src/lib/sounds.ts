@@ -1,6 +1,6 @@
 import { useFridayStore } from './state-store';
 
-type Cue = 'wake' | 'sent' | 'reply' | 'stop' | 'error';
+type Cue = 'wake' | 'sent' | 'reply' | 'stop' | 'error' | 'alert';
 
 /** [start Hz, end Hz, delay s, length s] for each soft tone in a cue. */
 const CUES: Record<Cue, Array<[number, number, number, number]>> = {
@@ -8,6 +8,7 @@ const CUES: Record<Cue, Array<[number, number, number, number]>> = {
   sent: [[660, 880, 0, 0.09]],
   reply: [[880, 880, 0, 0.16], [1320, 1320, 0.05, 0.22]],
   stop: [[620, 310, 0, 0.16]],
+  alert: [[784, 784, 0, 0.2], [1047, 1047, 0.14, 0.2], [1319, 1319, 0.28, 0.4]],
   error: [[240, 180, 0, 0.18], [200, 140, 0.16, 0.26]],
 };
 

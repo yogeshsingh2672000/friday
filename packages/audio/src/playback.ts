@@ -20,7 +20,6 @@ export class PCMPlayback {
   private active = false;
   private scheduled: AudioBufferSourceNode[] = [];
   private levelInterval: ReturnType<typeof setInterval> | null = null;
-  private endedTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sampleRate: number;
 
   constructor(private readonly opts: PlaybackOptions = {}) {
@@ -44,6 +43,8 @@ export class PCMPlayback {
   enqueue(frame: Int16Array): void {
     if (!this.active || !this.ctx || !this.gain) return;
     if (frame.length === 0) return;
+    // Created before the first click, a context starts out suspended.
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
 
     const float = int16ToFloat32(frame);
     const buf = this.ctx.createBuffer(1, float.length, this.sampleRate);
@@ -63,9 +64,8 @@ export class PCMPlayback {
     src.onended = () => {
       const idx = this.scheduled.indexOf(src);
       if (idx >= 0) this.scheduled.splice(idx, 1);
+      if (this.scheduled.length === 0) this.opts.onEnded?.();
     };
-
-    this.scheduleEndedCallback();
   }
 
   /**
@@ -88,10 +88,6 @@ export class PCMPlayback {
     }
     this.scheduled = [];
     this.nextStartTime = now + 0.015;
-    if (this.endedTimer) {
-      clearTimeout(this.endedTimer);
-      this.endedTimer = null;
-    }
     // Restore gain shortly after the ramp so the next utterance plays clean.
     setTimeout(() => {
       if (this.gain && this.ctx) {
@@ -116,15 +112,6 @@ export class PCMPlayback {
     this.gain = null;
     this.analyser = null;
     this.active = false;
-  }
-
-  private scheduleEndedCallback() {
-    if (!this.ctx || !this.opts.onEnded) return;
-    if (this.endedTimer) clearTimeout(this.endedTimer);
-    const remainingMs = Math.max(0, (this.nextStartTime - this.ctx.currentTime) * 1000) + 40;
-    this.endedTimer = setTimeout(() => {
-      if (this.scheduled.length === 0 && this.opts.onEnded) this.opts.onEnded();
-    }, remainingMs);
   }
 
   private startLevelMeter() {

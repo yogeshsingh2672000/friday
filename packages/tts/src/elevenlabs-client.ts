@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import { getLogger, type CancellationToken } from '@friday/shared';
+import type { TTSEvent, TTSListener, TTSSession } from './session.js';
 
 const log = getLogger('tts:elevenlabs');
 
@@ -19,16 +20,6 @@ export interface ElevenLabsOptions {
   chunkScheduleMs?: number[];
 }
 
-export type TTSEvent =
-  | { type: 'open' }
-  | { type: 'audio'; pcm: Int16Array; isFinal: boolean }
-  | { type: 'alignment'; chars: string[]; startMs: number[]; durationMs: number[] }
-  | { type: 'final' }
-  | { type: 'error'; error: Error }
-  | { type: 'close'; code: number; reason: string };
-
-export type TTSListener = (ev: TTSEvent) => void;
-
 /**
  * Streaming TTS session with ElevenLabs. Maintains an open WebSocket; feed
  * text via `feedText()` as Claude tokens arrive, then call `flush()` when a
@@ -37,7 +28,8 @@ export type TTSListener = (ev: TTSEvent) => void;
  *
  * Output is PCM Int16 at the configured sample rate (default 24kHz).
  */
-export class ElevenLabsTTSSession {
+export class ElevenLabsTTSSession implements TTSSession {
+  readonly opensEarly = false;
   private ws: WebSocket | null = null;
   private listeners = new Set<TTSListener>();
   private opened = false;
@@ -174,6 +166,27 @@ export class ElevenLabsTTSSession {
       this.ws?.close(1000, 'interrupt');
     } catch {}
     this.ws = null;
+  }
+
+  async finish(): Promise<void> {
+    const ws = this.ws;
+    if (ws && !this.closed && ws.readyState === WebSocket.OPEN) {
+      // Closing right after the end-of-input marker would cut off the last words.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, 10_000);
+        const off = this.on((ev) => {
+          if (ev.type === 'final' || ev.type === 'close' || ev.type === 'error') done();
+        });
+        function done() {
+          clearTimeout(timer);
+          off();
+          resolve();
+        }
+        this.flush();
+        this.end();
+      });
+    }
+    await this.close();
   }
 
   async close(): Promise<void> {

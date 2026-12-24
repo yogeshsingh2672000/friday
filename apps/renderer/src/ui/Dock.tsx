@@ -4,6 +4,7 @@ import { useFridayStore, useMode } from '../lib/state-store';
 import { signals } from '../lib/signals';
 import { Icon, type IconName } from './icons';
 import { trackLight } from './Panel';
+import { MeetingButton } from './Meeting';
 
 function PrimaryButton({ controller }: { controller: Controller | null }) {
   const mode = useMode();
@@ -101,9 +102,12 @@ export function Dock({ controller }: { controller: Controller | null }) {
         </button>
       </form>
       <div className="toggles">
+        <Toggle on={settings.handsFree} icon="ear" label='Hands-free: say "Friday"' onClick={() => controller?.toggleHandsFree()} />
         <Toggle on={settings.voice} icon="voice" offIcon="voiceOff" label="Friday's voice" onClick={() => controller?.toggleVoice()} />
         <Toggle on={settings.sounds} icon="sounds" label="Sound effects" onClick={() => toggle('sounds')} />
+        <Toggle on={settings.activity} icon="activity" label="Live activity" onClick={() => controller?.toggleActivity()} />
         <Toggle on={settings.conversation} icon="chat" label="Conversation" onClick={() => toggle('conversation')} />
+        <MeetingButton controller={controller} />
         <button
           type="button"
           className="icon-btn"

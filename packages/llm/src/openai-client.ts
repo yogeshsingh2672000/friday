@@ -1,13 +1,17 @@
 import OpenAI from 'openai';
 import { CancellationError } from '@friday/shared';
 import {
+  ImageOutput,
   joinSystem,
+  parseSearchResults,
+  SEARCH_PROMPT,
   streamEvents,
   stringifyToolOutput,
   type CompleteOptions,
   type LLMProvider,
   type StreamEvent,
   type StreamRunOptions,
+  type WebResult,
 } from './provider.js';
 
 type InputItem = OpenAI.Responses.ResponseInputItem;
@@ -44,6 +48,18 @@ export class OpenAIClient implements LLMProvider {
       { signal },
     );
     return resp.output_text;
+  }
+
+  async webSearch(query: string, signal?: AbortSignal): Promise<WebResult[]> {
+    const resp = await this.client.responses.create(
+      {
+        model: this.model,
+        input: SEARCH_PROMPT + query,
+        tools: [{ type: 'web_search' } as unknown as OpenAI.Responses.Tool],
+      },
+      { signal },
+    );
+    return parseSearchResults(resp.output_text);
   }
 
   private async runInternal(
@@ -144,7 +160,14 @@ export class OpenAIClient implements LLMProvider {
           return {
             type: 'function_call_output',
             call_id: call.call_id,
-            output: result.ok ? stringifyToolOutput(output) : `Error: ${result.error}`,
+            output: (!result.ok
+              ? `Error: ${result.error}`
+              : output instanceof ImageOutput
+                ? [
+                    { type: 'input_text', text: output.note },
+                    { type: 'input_image', image_url: `data:${output.mediaType};base64,${output.data}` },
+                  ]
+                : stringifyToolOutput(output)) as string,
           };
         }),
       );

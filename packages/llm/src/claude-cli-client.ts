@@ -5,12 +5,15 @@ import { CancellationError, getLogger } from '@friday/shared';
 import { CliProcess, type CliExit } from './cli-process.js';
 import type { AnthropicToolDescriptor } from './tool-registry.js';
 import {
+  parseSearchResults,
+  SEARCH_PROMPT,
   streamEvents,
   stringifyToolOutput,
   type CompleteOptions,
   type LLMProvider,
   type StreamEvent,
   type StreamRunOptions,
+  type WebResult,
 } from './provider.js';
 import { ToolMcpServer, type ToolSession } from './tool-mcp-server.js';
 
@@ -70,6 +73,13 @@ export class ClaudeCliClient implements LLMProvider {
     return this.exchange(proc, prompt, () => {}, signal);
   }
 
+  /** Claude Code's own web search, in a process that has no other tool. */
+  async webSearch(query: string, signal?: AbortSignal): Promise<WebResult[]> {
+    const system = 'You are a web search engine.';
+    const proc = await this.start(this.model, system, [], 'WebSearch');
+    return parseSearchResults(await this.exchange(proc, SEARCH_PROMPT + query, () => {}, signal));
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     const running = [...this.live];
@@ -123,6 +133,7 @@ export class ClaudeCliClient implements LLMProvider {
     model: string,
     system: string,
     tools: AnthropicToolDescriptor[],
+    builtIn = '',
   ): Promise<CliSession> {
     const url = await this.mcp.url();
     const session = this.mcp.open(tools);
@@ -139,13 +150,14 @@ export class ClaudeCliClient implements LLMProvider {
       '--output-format', 'stream-json',
       '--include-partial-messages',
       '--verbose',
-      '--tools', '',
+      '--tools', builtIn,
       '--setting-sources', '',
       '--strict-mcp-config',
       '--disable-slash-commands',
       '--no-session-persistence',
       '--permission-mode', 'dontAsk',
     ];
+    if (builtIn) args.push('--allowedTools', builtIn);
     if (tools.length > 0) {
       const config = {
         mcpServers: {
@@ -159,6 +171,8 @@ export class ClaudeCliClient implements LLMProvider {
     const child = new CliProcess(this.cliPath, args, cwd, {
       ...childEnv(),
       FRIDAY_MCP_KEY: session.key,
+      // A tool may be waiting for the user to answer a permission question.
+      MCP_TOOL_TIMEOUT: '180000',
     });
     const proc: CliSession = { key: processKey(model, system, tools), child, tools: session };
     this.live.add(proc);
@@ -280,7 +294,7 @@ function processKey(model: string, system: string, tools: AnthropicToolDescripto
  */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const blocked =
-    /^(ANTHROPIC_|AWS_|OPENAI_|DEEPGRAM_|ELEVENLABS_|PICOVOICE_|DATABASE_URL$|CLAUDE_CODE_USE_)/i;
+    /^(ANTHROPIC_|AWS_|OPENAI_|DEEPGRAM_|SARVAM_|TAVILY_|EMAIL_|CALENDAR_|ELEVENLABS_|PICOVOICE_|DATABASE_URL$|CLAUDE_CODE_USE_)/i;
   return Object.fromEntries(Object.entries(env).filter(([k]) => !blocked.test(k)));
 }
 

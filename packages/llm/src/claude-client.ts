@@ -5,11 +5,14 @@ import type { ToolContext } from './tool-registry.js';
 import {
   joinSystem,
   streamEvents,
-  stringifyToolOutput,
+  parseSearchResults,
+  SEARCH_PROMPT,
+  toolContent,
   type CompleteOptions,
   type LLMProvider,
   type StreamEvent,
   type StreamRunOptions,
+  type WebResult,
 } from './provider.js';
 
 type MessageParam = Anthropic.MessageParam;
@@ -48,6 +51,7 @@ export class ClaudeClient implements LLMProvider {
     this.name = opts.transport;
     this.model = opts.defaultModel;
     this.defaultMaxTokens = opts.maxTokens ?? 4096;
+    if (opts.transport === 'anthropic') this.webSearch = (q, signal) => this.search(q, signal);
     // The Bedrock client only swaps the transport; its messages API is identical.
     this.client =
       opts.transport === 'anthropic'
@@ -76,6 +80,23 @@ export class ClaudeClient implements LLMProvider {
       { signal },
     );
     return collectText(resp.content);
+  }
+
+  /** Anthropic's hosted search; Bedrock does not offer it. */
+  webSearch = undefined as LLMProvider['webSearch'];
+
+  private async search(query: string, signal?: AbortSignal): Promise<WebResult[]> {
+    const resp = await this.client.messages.create(
+      {
+        model: this.model,
+        max_tokens: 4096,
+        messages: [{ role: 'user', content: SEARCH_PROMPT + query }],
+        tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }],
+        ...modelParams(this.model),
+      },
+      { signal },
+    );
+    return parseSearchResults(collectText(resp.content));
   }
 
   private async runInternal(opts: StreamRunOptions, push: (ev: StreamEvent) => void): Promise<void> {
@@ -231,7 +252,7 @@ export class ClaudeClient implements LLMProvider {
         type: 'tool_result' as const,
         tool_use_id: tu.id,
         is_error: !result.ok,
-        content: stringifyToolOutput(result.ok ? result.output : result.error),
+        content: toolContent(result.ok ? result.output : result.error),
       })) as unknown as ContentBlock[];
 
       conversation.push({ role: 'user', content: userToolResults as any });

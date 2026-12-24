@@ -1,11 +1,31 @@
 import { z, type ZodTypeAny } from 'zod';
-import type { CancellationToken } from '@friday/shared';
+import type { CancellationToken, Scope } from '@friday/shared';
+import { ImageOutput, stringifyToolOutput } from './provider.js';
 
 export interface ToolContext {
   sessionId: string;
   turnId: string;
   signal: AbortSignal;
   token: CancellationToken;
+}
+
+/**
+ * What a tool can change. There is deliberately no value for sending, buying or
+ * editing anything outside Friday, and `register` rejects any other value.
+ *   read:   looks something up
+ *   friday: changes only Friday's own screen, notes and reminders
+ */
+export type ToolEffect = 'read' | 'friday';
+
+/** Checks made in code before a tool runs. */
+export interface ToolGuard {
+  ensure(scopes: Scope[], turnId: string, token?: CancellationToken): Promise<void>;
+  checkOutbound(
+    out: { kind: 'url' | 'query'; text: string },
+    turnId: string,
+    token?: CancellationToken,
+  ): Promise<void>;
+  sawWebText(turnId: string, text: string): void;
 }
 
 export interface ToolDefinition<I extends ZodTypeAny = ZodTypeAny, O = unknown> {
@@ -15,6 +35,11 @@ export interface ToolDefinition<I extends ZodTypeAny = ZodTypeAny, O = unknown> 
   input: I;
   /** Tags used by agents to filter which tools they expose. */
   tags?: string[];
+  effect: ToolEffect;
+  /** Personal data the tool reads. The user must have allowed all of it. */
+  scopes?: Scope[];
+  /** The part of the input that is sent to the web, for tools that do so. */
+  outbound?(input: z.infer<I>): { kind: 'url' | 'query'; text: string } | null;
   /** Run the tool. Throws / rejects on failure. */
   run(input: z.infer<I>, ctx: ToolContext): Promise<O>;
 }
@@ -34,9 +59,14 @@ export interface AnthropicToolDescriptor {
 export class ToolRegistry {
   private tools = new Map<string, AnyToolDefinition>();
 
+  constructor(private readonly guard: ToolGuard | null = null) {}
+
   register(def: AnyToolDefinition): this {
     if (this.tools.has(def.name)) {
       throw new Error(`Tool already registered: ${def.name}`);
+    }
+    if (def.effect !== 'read' && def.effect !== 'friday') {
+      throw new Error(`Tool ${def.name} must be read-only or change only Friday itself.`);
     }
     this.tools.set(def.name, def);
     return this;
@@ -87,7 +117,17 @@ export class ToolRegistry {
       };
     }
     try {
+      if (def.scopes?.length) {
+        if (!this.guard) throw new Error('Personal data cannot be read without a permission check.');
+        await this.guard.ensure(def.scopes, ctx.turnId, ctx.token);
+      }
+      const out = def.outbound?.(parsed.data);
+      if (out) await this.guard?.checkOutbound(out, ctx.turnId, ctx.token);
+      ctx.token.throwIfCancelled();
       const output = await def.run(parsed.data, ctx);
+      if (out && !(output instanceof ImageOutput)) {
+        this.guard?.sawWebText(ctx.turnId, stringifyToolOutput(output));
+      }
       return { ok: true, output };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };

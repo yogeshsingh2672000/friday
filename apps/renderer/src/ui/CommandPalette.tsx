@@ -35,6 +35,13 @@ function Palette({ controller }: { controller: Controller | null }) {
       { label: settings.voice ? "Mute Friday's voice" : "Unmute Friday's voice", icon: settings.voice ? 'voiceOff' : 'voice', run: () => controller?.toggleVoice() },
       { label: settings.sounds ? 'Turn sound effects off' : 'Turn sound effects on', icon: 'sounds', run: () => toggle('sounds') },
       { label: settings.conversation ? 'Hide conversation' : 'Show conversation', icon: 'chat', run: () => toggle('conversation') },
+      { label: settings.activity ? 'Turn live activity off' : 'Turn live activity on', icon: 'activity', run: () => controller?.toggleActivity() },
+      { label: 'See what Friday can do', icon: 'sparkle', keys: '?', run: () => patch({ popup: 'help' }) },
+      { label: settings.handsFree ? 'Turn hands-free off' : 'Turn hands-free on', icon: 'ear', run: () => controller?.toggleHandsFree() },
+      { label: 'See and change what Friday may read', icon: 'shield', run: () => patch({ popup: 'data' }) },
+      { label: 'See reminders and watched pages', icon: 'bell', run: () => patch({ popup: 'upcoming' }) },
+      { label: 'Take meeting notes', icon: 'people', run: () => patch({ popup: 'meeting' }) },
+      { label: 'Give me my briefing', icon: 'sun', run: () => controller?.sendText('Give me my morning briefing') },
       messages.length > 0 && { label: 'Copy conversation', icon: 'copy', run: () => void navigator.clipboard.writeText(conversationText(messages)) },
       cards.length > 0 && { label: 'Clear the display', icon: 'close', run: () => clearCards() },
       { label: 'Start a new conversation', icon: 'reset', run: () => controller?.reset() },
@@ -45,7 +52,7 @@ function Palette({ controller }: { controller: Controller | null }) {
     );
     if (text) found.push({ label: `Ask Friday: ${text}`, icon: 'send', run: () => controller?.sendText(text) });
     return found;
-  }, [query, settings, messages, cards, controller, toggle, clearCards]);
+  }, [query, settings, messages, cards, controller, toggle, clearCards, patch]);
 
   const close = () => patch({ paletteOpen: false });
   const choose = (command?: Command) => {

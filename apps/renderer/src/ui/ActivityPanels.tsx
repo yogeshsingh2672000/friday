@@ -1,7 +1,8 @@
 import { useFridayStore, type UICard } from '../lib/state-store';
-import { millis, toolLabel } from '../lib/format';
+import { describeToolInput, describeToolOutput, millis, toolLabel } from '../lib/format';
 import { Icon } from './icons';
 import { Panel } from './Panel';
+import { CopyButton, cardText } from './Reader';
 
 const STATUS: Record<string, string> = {
   pending: 'Starting',
@@ -27,7 +28,11 @@ export function ToolsPanel() {
                   {typeof t.durationMs === 'number' && `, ${millis(t.durationMs)}`}
                 </span>
               </div>
-              {(t.outputPreview ?? t.inputPreview) && <code>{t.outputPreview ?? t.inputPreview}</code>}
+              {t.outputPreview ? (
+                <p>{describeToolOutput(t.name, t.outputPreview)}</p>
+              ) : (
+                t.inputPreview && <p>{describeToolInput(t.name, t.inputPreview)}</p>
+              )}
             </li>
           ))}
         </ol>
@@ -38,8 +43,10 @@ export function ToolsPanel() {
 
 function Card({ card }: { card: UICard }) {
   const clear = useFridayStore((s) => s.clearCards);
+  const patch = useFridayStore((s) => s.patch);
+  const long = card.kind === 'draft' || card.kind === 'report';
   return (
-    <li data-tone={card.tone}>
+    <li data-tone={card.tone} data-kind={card.kind}>
       <button type="button" className="icon-btn small" aria-label="Dismiss" onClick={() => clear(card.id)}>
         <Icon name="close" size={14} />
       </button>
@@ -52,13 +59,23 @@ function Card({ card }: { card: UICard }) {
         </ul>
       ) : null}
       {card.url && <img src={card.url} alt={card.body ?? ''} />}
+      {card.subject && <p className="meta">{card.subject}</p>}
       {card.body && <p>{card.body}</p>}
+      {long && (
+        <footer>
+          <button type="button" className="btn" onClick={() => patch({ openCard: card.id })}>
+            Open
+          </button>
+          <CopyButton text={cardText(card)} />
+        </footer>
+      )}
     </li>
   );
 }
 
 export function DisplayPanel() {
   const cards = useFridayStore((s) => s.cards);
+  const research = useFridayStore((s) => s.research);
   const clear = useFridayStore((s) => s.clearCards);
   return (
     <Panel
@@ -72,7 +89,13 @@ export function DisplayPanel() {
         )
       }
     >
-      {cards.length === 0 ? (
+      {research && (
+        <p className="progress" role="status">
+          <i aria-hidden />
+          {research}
+        </p>
+      )}
+      {cards.length === 0 && !research ? (
         <p className="empty">Ask Friday to show you something and it will appear here.</p>
       ) : (
         <ol className="scroll cards">

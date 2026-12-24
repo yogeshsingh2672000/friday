@@ -1,3 +1,4 @@
+import type { Alert, PermissionAsk, PermissionStatus, Scope, UpcomingItem } from './permissions.js';
 import type { FridayPhase, FridayState, ToolCallSummary, TranscriptSegment } from './types.js';
 
 export type ClientToServer =
@@ -10,7 +11,31 @@ export type ClientToServer =
   | { type: 'client.text'; text: string }
   | { type: 'client.tts.ended'; turnId: string }
   | { type: 'client.ping'; ts: number }
-  | { type: 'client.reset' };
+  | { type: 'client.reset' }
+  /** Whether the client will play server speech; off means none is generated. */
+  | { type: 'client.voice'; enabled: boolean }
+  /** The user clicked a button on a permission question. */
+  | { type: 'client.permission.answer'; id: string; allow: boolean }
+  /** The user switched a permission on or off themselves. */
+  | { type: 'client.permission.set'; scope: Scope; allow: boolean }
+  | { type: 'client.upcoming.cancel'; id: string }
+  /** The first moments of something said while hands-free is on. */
+  | { type: 'client.hotword.warm' }
+  | { type: 'client.hotword'; id: number; pcmBase64: string }
+  /** The picture asked for by `server.screen.request`; null if the user declined. */
+  | { type: 'client.screen'; id: string; jpegBase64: string | null }
+  | { type: 'client.meeting.start' }
+  | { type: 'client.meeting.audio'; pcmBase64: string }
+  | { type: 'client.meeting.stop' };
+
+/** Work in a turn that is neither a tool call nor the model itself. */
+export interface TurnStep {
+  id: string;
+  label: string;
+  status: 'running' | 'done' | 'failed';
+  result?: string;
+  ms?: number;
+}
 
 export type ServerToClient =
   | {
@@ -18,7 +43,26 @@ export type ServerToClient =
       sessionId: string;
       serverTime: number;
       llm: { provider: string; model: string };
+      /** Speech services in use; `tts` is null when the browser does the talking. */
+      voice: { stt: string; tts: string | null };
+      tools: Array<{ name: string; description: string }>;
+      /** Whether long-term memory works; null until it has been tried. */
+      memory: boolean | null;
     }
+  | { type: 'server.permissions'; permissions: PermissionStatus[] }
+  | { type: 'server.permission.ask'; ask: PermissionAsk }
+  | { type: 'server.permission.closed'; id: string }
+  | { type: 'server.upcoming'; items: UpcomingItem[] }
+  | { type: 'server.alert'; alert: Alert }
+  /** The wake-word model is loaded, or why it is not. */
+  | { type: 'server.hotword.ready'; error: string | null }
+  /** What a background research task is doing; null when it ends. */
+  | { type: 'server.research'; text: string | null }
+  | { type: 'server.hotword'; id: number; matched: boolean }
+  | { type: 'server.screen.request'; id: string }
+  | { type: 'server.meeting'; startedAt: number | null; text: string }
+  | { type: 'server.memory'; available: boolean }
+  | { type: 'server.step'; turnId: string; step: TurnStep }
   | { type: 'server.system'; cpu: number; memUsed: number; memTotal: number; uptimeSec: number }
   | { type: 'server.state'; state: FridayState }
   | { type: 'server.phase'; phase: FridayPhase; turnId: string | null }
@@ -29,6 +73,8 @@ export type ServerToClient =
   | { type: 'server.tts.start'; turnId: string; sampleRate: number; mime: string }
   | { type: 'server.tts.frame'; pcmBase64: string; seq: number; turnId: string }
   | { type: 'server.tts.end'; turnId: string }
+  /** Server speech broke during this turn; the client should speak it instead. */
+  | { type: 'server.tts.failed'; turnId: string; reason: string }
   | { type: 'server.audio.level'; level: number }
   | { type: 'server.error'; message: string; recoverable: boolean }
   | { type: 'server.pong'; ts: number };

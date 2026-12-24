@@ -69,6 +69,12 @@ export class BrowserTTS {
     this.voice = preferred ?? null;
   }
 
+  /** An English voice skips Hindi letters, so use a Hindi one for them if there is one. */
+  private voiceFor(text: string): SpeechSynthesisVoice | null {
+    if (!/[\u0900-\u097f]/.test(text)) return this.voice;
+    return this.synth.getVoices().find((v) => /^hi/i.test(v.lang)) ?? this.voice;
+  }
+
   /**
    * Push a text chunk from a streaming response. Complete sentences are
    * dispatched to the synthesizer immediately; the trailing fragment is held
@@ -82,7 +88,7 @@ export class BrowserTTS {
 
   private drainSentences(): void {
     // Match the leading sentence + its trailing whitespace.
-    const re = /^([\s\S]*?[\.!\?:\n])\s+/;
+    const re = /^([\s\S]*?[\.!\?:\n।])\s+/;
     while (true) {
       const m = this.buffer.match(re);
       if (!m) break;
@@ -128,8 +134,11 @@ export class BrowserTTS {
   private utter(text: string): void {
     if (this.cancelled) return;
     const u = new SpeechSynthesisUtterance(text);
-    if (this.voice) u.voice = this.voice;
-    if (this.voice) u.lang = this.voice.lang;
+    const voice = this.voiceFor(text);
+    if (voice) {
+      u.voice = voice;
+      u.lang = voice.lang;
+    }
     u.rate = this.opts.rate ?? 1.02;
     u.pitch = this.opts.pitch ?? 1.0;
     u.volume = this.opts.volume ?? 1.0;

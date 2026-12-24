@@ -9,6 +9,8 @@ export interface MicrophoneOptions {
   echoCancellation?: boolean;
   noiseSuppression?: boolean;
   autoGainControl?: boolean;
+  /** Use this sound instead of opening the microphone; the caller stops it. */
+  stream?: MediaStream;
   onFrame: (frame: Int16Array) => void;
   onError?: (err: Error) => void;
 }
@@ -38,7 +40,7 @@ export class Microphone {
   async start(): Promise<void> {
     if (this.active) return;
 
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    this.stream = this.opts.stream ?? await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: this.opts.echoCancellation ?? true,
         noiseSuppression: this.opts.noiseSuppression ?? true,
@@ -72,7 +74,7 @@ export class Microphone {
       this.node?.port.close();
       this.node?.disconnect();
       this.source?.disconnect();
-      this.stream?.getTracks().forEach((t) => t.stop());
+      if (!this.opts.stream) this.stream?.getTracks().forEach((t) => t.stop());
       await this.ctx?.close();
     } catch (err) {
       this.opts.onError?.(err as Error);

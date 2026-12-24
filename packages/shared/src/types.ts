@@ -1,3 +1,5 @@
+import type { Scope } from './permissions.js';
+
 export type FridayPhase =
   | 'idle'
   | 'listening'
@@ -65,6 +67,8 @@ export interface AgentMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   ts: number;
+  /** Personal data this was written from; hidden once a permission for it ends. */
+  scopes?: Scope[];
 }
 
 export interface MemoryRecord {

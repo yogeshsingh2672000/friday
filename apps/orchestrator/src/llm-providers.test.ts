@@ -44,6 +44,7 @@ const registry = new ToolRegistry().register(
   defineTool({
     name: 'add',
     description: 'Add',
+    effect: 'read',
     input: z.object({ a: z.number(), b: z.number() }),
     run: async ({ a, b }) => a + b,
   }),

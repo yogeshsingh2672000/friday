@@ -13,9 +13,11 @@
   },
   "dependencies": {
     "@friday/shared": "workspace:*",
-    "@deepgram/sdk": "3.6.0"
+    "@deepgram/sdk": "3.6.0",
+    "ws": "8.18.0"
   },
   "devDependencies": {
+    "@types/ws": "8.5.11",
     "rimraf": "5.0.9",
     "typescript": "5.5.4"
   }

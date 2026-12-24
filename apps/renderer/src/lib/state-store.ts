@@ -1,9 +1,20 @@
 import { create } from 'zustand';
-import type { FridayPhase, ToolCallSummary } from '@friday/shared';
+import type {
+  Alert,
+  FridayPhase,
+  PermissionAsk,
+  PermissionStatus,
+  ToolCallSummary,
+  UpcomingItem,
+} from '@friday/shared';
+import type { Activity } from './activity';
 
 export interface UICard {
   id: string;
-  kind: 'card' | 'list' | 'image';
+  kind: 'card' | 'list' | 'image' | 'draft' | 'report';
+  to?: string;
+  subject?: string;
+  sources?: Array<{ title: string; url: string }>;
   title?: string;
   body?: string;
   items?: string[];
@@ -31,7 +42,13 @@ export interface Settings {
   voice: boolean;
   sounds: boolean;
   conversation: boolean;
+  /** Show the live activity while Friday works. */
+  activity: boolean;
+  /** Listen for "Friday" without a click. Off until the user turns it on. */
+  handsFree: boolean;
 }
+
+export type PopupName = 'help' | 'data' | 'upcoming' | 'meeting';
 
 /** What the interface shows; derived from the phase, the link and the voice. */
 export type Mode = 'offline' | 'idle' | 'listening' | 'thinking' | 'working' | 'speaking' | 'error';
@@ -41,7 +58,7 @@ const CPU_HISTORY = 40;
 const MAX_MESSAGES = 200;
 
 function loadSettings(): Settings {
-  const defaults: Settings = { voice: true, sounds: true, conversation: true };
+  const defaults: Settings = { voice: true, sounds: true, conversation: true, activity: true, handsFree: false };
   try {
     return { ...defaults, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') };
   } catch {
@@ -64,12 +81,32 @@ export interface FridayUIState {
   lastError: string | null;
   hint: string | null;
   llm: { provider: string; model: string } | null;
+  voice: { stt: string; tts: string | null } | null;
+  /** Why the server's voice is not being used right now. */
+  voiceProblem: string | null;
   system: SystemSample | null;
   cpuHistory: number[];
   firstWordMs: number | null;
   roundTripMs: number | null;
   settings: Settings;
   paletteOpen: boolean;
+  popup: PopupName | null;
+  permissions: PermissionStatus[];
+  asks: PermissionAsk[];
+  /** Friday wants a picture of the screen and needs a click for it. */
+  screenAsk: { id: string; expiresAt: number } | null;
+  upcoming: UpcomingItem[];
+  alerts: Alert[];
+  meeting: { startedAt: number | null; text: string };
+  research: string | null;
+  openCard: string | null;
+  /** `follow-up`: whatever is said next is for Friday, no name needed. */
+  handsFree: 'off' | 'loading' | 'on' | 'follow-up';
+  availableTools: Array<{ name: string; description: string }>;
+  memoryAvailable: boolean | null;
+  activity: Activity | null;
+  activityWindow: Window | null;
+  activityPopup: boolean;
 
   patch: (p: Partial<FridayUIState>) => void;
   /** Add to this turn's message for `role`, creating it if needed. */
@@ -95,12 +132,29 @@ export const useFridayStore = create<FridayUIState>((set) => ({
   lastError: null,
   hint: null,
   llm: null,
+  voice: null,
+  voiceProblem: null,
   system: null,
   cpuHistory: [],
   firstWordMs: null,
   roundTripMs: null,
   settings: loadSettings(),
   paletteOpen: false,
+  popup: null,
+  permissions: [],
+  asks: [],
+  screenAsk: null,
+  upcoming: [],
+  alerts: [],
+  meeting: { startedAt: null, text: '' },
+  research: null,
+  openCard: null,
+  handsFree: 'off',
+  availableTools: [],
+  memoryAvailable: null,
+  activity: null,
+  activityWindow: null,
+  activityPopup: false,
 
   patch: (p) => set(p),
   appendMessage: (turnId, role, text, separator = '') =>

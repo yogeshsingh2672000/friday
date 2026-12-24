@@ -1,10 +1,13 @@
 import { defineTool, z, type AnyToolDefinition } from '@friday/llm';
 import type { EventBus } from '@friday/shared';
+import { assertPublicHost } from './safe-get.js';
 
 export interface UIEventMap {
   'ui.show_card': { id: string; title: string; body: string; tone: 'info' | 'warn' | 'success' | 'error' };
   'ui.show_list': { id: string; title: string; items: string[] };
   'ui.show_image': { id: string; url: string; caption?: string };
+  'ui.show_draft': { id: string; title: string; to?: string; subject?: string; body: string };
+  'ui.show_report': { id: string; title: string; body: string; sources: Array<{ title: string; url: string }> };
   'ui.clear': { id?: string };
   'ui.scene_preset': { preset: 'calm' | 'alert' | 'focused' | 'celebrate' };
 }
@@ -20,6 +23,7 @@ export function buildUITools(bus: EventBus<UIEventMap>): AnyToolDefinition[] {
       name: 'ui_show_card',
       description: 'Display a small information card on the holographic dashboard.',
       tags: ['ui'],
+      effect: 'friday',
       input: z.object({
         title: z.string().max(80),
         body: z.string().max(800),
@@ -36,6 +40,7 @@ export function buildUITools(bus: EventBus<UIEventMap>): AnyToolDefinition[] {
       name: 'ui_show_list',
       description: 'Display a bulleted list of short items on the dashboard.',
       tags: ['ui'],
+      effect: 'friday',
       input: z.object({
         title: z.string().max(80),
         items: z.array(z.string().max(200)).min(1).max(20),
@@ -51,11 +56,14 @@ export function buildUITools(bus: EventBus<UIEventMap>): AnyToolDefinition[] {
       name: 'ui_show_image',
       description: 'Display an image (https URL) on the dashboard.',
       tags: ['ui'],
+      effect: 'friday',
       input: z.object({
         url: z.string().url(),
         caption: z.string().max(200).optional(),
       }),
+      outbound: ({ url }) => ({ kind: 'url', text: url }),
       run: async ({ url, caption }, ctx) => {
+        await assertPublicHost(url);
         const id = `${ctx.turnId}:img:${Date.now()}`;
         await bus.emit('ui.show_image', { id, url, caption });
         return { displayed: true, id };
@@ -63,9 +71,28 @@ export function buildUITools(bus: EventBus<UIEventMap>): AnyToolDefinition[] {
     }),
 
     defineTool({
+      name: 'draft_show',
+      description: 'Show a finished draft (email, message, post, letter) that the user can copy and send themselves. You cannot send anything.',
+      tags: ['ui'],
+      effect: 'friday',
+      input: z.object({
+        title: z.string().max(80).describe('e.g. "Email to the landlord"'),
+        to: z.string().max(200).optional(),
+        subject: z.string().max(200).optional(),
+        body: z.string().min(1).max(8000),
+      }),
+      run: async (draft, ctx) => {
+        const id = `${ctx.turnId}:draft:${Date.now()}`;
+        await bus.emit('ui.show_draft', { id, ...draft });
+        return { displayed: true, note: 'The user can copy it. Nothing was sent.' };
+      },
+    }),
+
+    defineTool({
       name: 'ui_set_scene',
       description: 'Switch the holographic scene mood. Use when the conversation tone shifts.',
       tags: ['ui'],
+      effect: 'friday',
       input: z.object({ preset: z.enum(['calm', 'alert', 'focused', 'celebrate']) }),
       run: async ({ preset }) => {
         await bus.emit('ui.scene_preset', { preset });
@@ -77,6 +104,7 @@ export function buildUITools(bus: EventBus<UIEventMap>): AnyToolDefinition[] {
       name: 'ui_clear',
       description: 'Dismiss dashboard cards. Omit id to clear all.',
       tags: ['ui'],
+      effect: 'friday',
       input: z.object({ id: z.string().optional() }),
       run: async ({ id }) => {
         await bus.emit('ui.clear', id ? { id } : {});

@@ -1,6 +1,6 @@
 import { config as dotenvConfig } from 'dotenv';
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EventBus, getLogger, loadConfig } from '@friday/shared';
 
@@ -29,11 +29,18 @@ const loadedEnvPath = loadWorkspaceEnv();
 import { AGENTS, AgentRouter, buildSystem, createLLMProvider, missingProviderEnv } from '@friday/llm';
 import {
   ConversationSummariser,
+  LocalMemoryStore,
   VectorStore,
   createEmbeddingProvider,
+  createLocalEmbedder,
+  guardStore,
   shutdownPool,
+  type MemoryStore,
 } from '@friday/memory';
-import { buildToolRegistry, type UIEventMap } from '@friday/tools';
+import { PermissionGate, Planner, buildFridayTools, type UIEventMap } from '@friday/tools';
+import { MeetingRecorder } from './meeting.js';
+import { WakeWordDetector } from './wake-word.js';
+import { createVoice } from './voice.js';
 import { FridayStateMachine } from './state-machine.js';
 import { InterruptionManager } from './interruption.js';
 import { Pipeline, type PipelineEvents } from './pipeline.js';
@@ -57,40 +64,47 @@ async function main() {
   // Verify critical secrets up-front for a fast failure with a clear message.
   // ELEVENLABS_API_KEY is optional now — pipeline falls back to text-only.
   const missing = missingProviderEnv(cfg);
-  if (!cfg.DEEPGRAM_API_KEY) missing.push('DEEPGRAM_API_KEY');
+  if (!cfg.DEEPGRAM_API_KEY && !cfg.SARVAM_API_KEY) missing.push('SARVAM_API_KEY or DEEPGRAM_API_KEY');
   if (missing.length > 0) {
     log.error({ missing }, 'missing required env vars — copy .env.example to .env and fill them');
     process.exit(1);
   }
-  if (!cfg.ELEVENLABS_API_KEY) {
-    log.warn('ELEVENLABS_API_KEY not set — running in text-only mode (no spoken responses)');
-  } else if (cfg.FRIDAY_DISABLE_TTS) {
-    log.info('FRIDAY_DISABLE_TTS=true — running in text-only mode (no spoken responses)');
+  const voice = createVoice(cfg);
+  log.info(`voice: listening with ${voice.stt}, speaking with ${voice.tts ?? "the browser's voice"}`);
+  if (cfg.SARVAM_API_KEY && cfg.FRIDAY_DISABLE_TTS) {
+    log.warn('FRIDAY_DISABLE_TTS=true, so Sarvam only listens. Set it to false for its voice.');
   }
 
   const lifecycle = new LifecycleManager();
   lifecycle.attach();
 
-  const bedrockCreds = {
-    region: cfg.AWS_REGION,
-    accessKeyId: cfg.AWS_ACCESS_KEY_ID,
-    secretAccessKey: cfg.AWS_SECRET_ACCESS_KEY,
-    sessionToken: cfg.AWS_SESSION_TOKEN,
-  };
+  const dataDir = resolve(cfg.FRIDAY_DATA_DIR || join(loadedEnvPath ? dirname(loadedEnvPath) : '.', '.data'));
+  const modelDir = join(dataDir, 'models');
+  const gate = new PermissionGate({ file: join(dataDir, 'permissions.json') });
 
-  // Memory.
-  const embedder = createEmbeddingProvider({
-    ...bedrockCreds,
-    modelId: cfg.BEDROCK_EMBEDDING_MODEL_ID,
-  });
-  const store = new VectorStore({ embedder });
-  const dbOk = await store.ping();
-  if (!dbOk) {
-    log.warn(
-      'postgres ping failed — memory tools will return errors at call time. ' +
-        'Run `pnpm migrate` (creates the database + schema), or `pnpm db:up && pnpm migrate` for the bundled docker postgres.',
-    );
+  let memory: MemoryStore;
+  if (cfg.FRIDAY_MEMORY === 'local') {
+    const local = new LocalMemoryStore(join(dataDir, 'memory.json'), createLocalEmbedder(modelDir));
+    gate.bus.on('changed', () => {
+      if (!gate.has('memory')) local.forgetCache();
+    });
+    void local.warm();
+    memory = local;
+  } else {
+    const embedder = createEmbeddingProvider({
+      region: cfg.AWS_REGION,
+      accessKeyId: cfg.AWS_ACCESS_KEY_ID,
+      secretAccessKey: cfg.AWS_SECRET_ACCESS_KEY,
+      sessionToken: cfg.AWS_SESSION_TOKEN,
+      modelId: cfg.BEDROCK_EMBEDDING_MODEL_ID,
+    });
+    const postgres = new VectorStore({ embedder });
+    if (!(await postgres.ping())) {
+      log.warn('postgres is not reachable, so memory will not work. Run `pnpm migrate`, or set FRIDAY_MEMORY=local.');
+    }
+    memory = postgres;
   }
+  const store = guardStore(memory, () => gate.assert('memory'));
 
   const llm = createLLMProvider(cfg);
   log.info({ provider: llm.name, model: llm.model }, 'llm ready');
@@ -100,7 +114,36 @@ async function main() {
   // Buses + tools + state.
   const uiBus = new EventBus<UIEventMap>();
   const pipelineBus = new EventBus<PipelineEvents>();
-  const registry = buildToolRegistry({ store, uiBus });
+  const list = (value: string, separator: RegExp) => value.split(separator).map((v) => v.trim()).filter(Boolean);
+  const planner = new Planner(join(dataDir, 'planner.json'));
+  const { registry, meetings, researcher, ready } = buildFridayTools({
+    dataDir,
+    gate,
+    planner,
+    store,
+    uiBus,
+    llm,
+    captureScreen: () => ws.captureScreen(),
+    settings: {
+      city: cfg.FRIDAY_CITY,
+      folders: list(cfg.FRIDAY_FOLDERS, /;/),
+      projects: list(cfg.FRIDAY_PROJECTS, /;/),
+      calendars: list(cfg.CALENDAR_ICS_URLS, /[\s,]+/),
+      email: {
+        host: cfg.EMAIL_IMAP_HOST,
+        port: cfg.EMAIL_IMAP_PORT,
+        user: cfg.EMAIL_USER,
+        password: cfg.EMAIL_PASSWORD,
+      },
+      tavilyKey: cfg.TAVILY_API_KEY,
+    },
+  });
+  const meeting = new MeetingRecorder({
+    gate,
+    store: meetings,
+    createStt: voice.createStt,
+    complete: (o) => llm.complete(o),
+  });
   llm
     .warm?.({
       system: buildSystem(AGENTS.orchestrator),
@@ -117,16 +160,12 @@ async function main() {
     bus: pipelineBus,
     registry,
     store,
+    gate,
     summariser,
     llm,
     router,
-    deepgramApiKey: cfg.DEEPGRAM_API_KEY,
-    deepgramModel: cfg.DEEPGRAM_MODEL,
-    deepgramLanguage: cfg.DEEPGRAM_LANGUAGE,
-    elevenLabsApiKey: cfg.ELEVENLABS_API_KEY,
-    elevenLabsVoiceId: cfg.ELEVENLABS_VOICE_ID,
-    elevenLabsModel: cfg.ELEVENLABS_MODEL,
-    disableTts: cfg.FRIDAY_DISABLE_TTS || !cfg.ELEVENLABS_API_KEY,
+    createStt: voice.createStt,
+    createTts: voice.createTts,
     maxTokens: cfg.FRIDAY_MAX_TOKENS,
   });
 
@@ -139,10 +178,24 @@ async function main() {
     pipelineBus,
     uiBus,
     llm: { provider: llm.name, model: llm.model },
+    voice: { stt: voice.stt, tts: voice.tts },
+    allowedOrigins: list(cfg.FRIDAY_ALLOWED_ORIGINS, /[\s,]+/),
+    gate,
+    ready,
+    planner,
+    researcher,
+    meeting,
+    wakeWord: new WakeWordDetector(modelDir),
+    tools: registry.list().map(({ name, description }) => ({ name, description })),
   });
+  gate.canAsk = () => ws.hasClient;
+  planner.canDeliver = () => ws.hasClient;
   await ws.start();
+  planner.start();
 
   lifecycle.register(async () => {
+    planner.stop();
+    researcher?.stop();
     await pipeline.shutdown();
     await llm.close?.();
     await ws.stop();

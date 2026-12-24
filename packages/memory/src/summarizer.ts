@@ -1,12 +1,12 @@
 import { getLogger, type AgentMessage } from '@friday/shared';
-import type { VectorStore } from './vector-store.js';
+import type { MemoryStore } from './store.js';
 
 const log = getLogger('memory:summary');
 
 export interface SummariserOptions {
   /** One-shot completion supplied by the active LLM provider. */
   complete(opts: { system: string; prompt: string; maxTokens?: number }): Promise<string>;
-  store: VectorStore;
+  store: MemoryStore;
   /** Number of turns to keep before summarising the oldest half. */
   bufferTurns?: number;
 }
@@ -22,7 +22,7 @@ const SYSTEM = `You are Friday's memory compactor. Given a slice of conversation
 export class ConversationSummariser {
   private readonly complete: SummariserOptions['complete'];
   private readonly bufferTurns: number;
-  private store: VectorStore;
+  private store: MemoryStore;
 
   constructor(opts: SummariserOptions) {
     this.complete = opts.complete;

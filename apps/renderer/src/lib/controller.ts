@@ -1,10 +1,14 @@
-import type { FridayPhase } from '@friday/shared';
+import type { Alert, FridayPhase, Scope } from '@friday/shared';
 import { deriveMode, useFridayStore } from './state-store';
 import { WSClient } from './ws-client';
 import { AudioBridge } from './audio-bridge';
 import { BrowserTTS } from './browser-tts';
 import { markWord, signals } from './signals';
 import { playCue } from './sounds';
+import { activity } from './activity';
+import { closeActivity, openActivity } from './activity-window';
+import { MeetingAudio, type MeetingSource } from './meeting';
+import { takeScreenPicture } from './screen';
 
 export type TTSMode = 'browser' | 'server';
 
@@ -12,13 +16,21 @@ export interface ControllerOptions {
   orchestratorUrl: string;
   accessKey: string;
   keyword?: string;
-  /** "browser" = free Web Speech API; "server" = play tts.frame audio from orchestrator. */
+  /**
+   * Who speaks. Unset follows the server: its voice when it has one, otherwise
+   * the free Web Speech API. "browser" and "server" force one of them.
+   */
   ttsMode?: TTSMode;
   /** Optional preferred OS voice URI for browser TTS. */
   ttsVoiceURI?: string;
 }
 
 const store = () => useFridayStore.getState();
+
+/** How long after an answer the user can just keep talking. */
+const FOLLOW_UP_MS = 8000;
+/** Let the last of Friday's own voice fade before listening again. */
+const ECHO_MS = 350;
 
 /**
  * Top-level controller: opens the WS, dispatches inbound events into the
@@ -34,37 +46,57 @@ export class Controller {
   /** Whether anything was heard in the current voice turn. */
   private heard = false;
   private stopRequested = false;
+  private readonly ttsMode: TTSMode | undefined;
+  private serverVoice = false;
+  private turnId = '';
+  /** Turn that was stopped here; speech for it may still be on its way. */
+  private stoppedTurn = '';
+  /** Turn whose server speech broke, so the browser speaks it. */
+  private fallbackTurn = '';
+  private audioTurn = '';
+  private writtenTurn = '';
+  private readonly meeting: MeetingAudio;
+  private spokenAlert: Alert | null = null;
+  /** The current turn was spoken by the user, so they may want to keep talking. */
+  private voiceTurn = false;
+  private busyUntil = 0;
+  private followUpTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(opts: ControllerOptions) {
-    const ttsMode = opts.ttsMode ?? 'browser';
+    this.ttsMode = opts.ttsMode;
 
     this.ws = new WSClient({
       url: opts.orchestratorUrl,
       onEvent: (ev) => this.handleEvent(ev),
       onConnectionChange: (connected) => this.handleConnection(connected),
     });
+    this.meeting = new MeetingAudio(this.ws);
     this.audio = new AudioBridge({
+      listenFor: () => this.listenFor(),
       accessKey: opts.accessKey,
       keyword: opts.keyword,
       ws: this.ws,
       onWake: () => this.beginListening(),
       onMicError: (err) => this.handleMicError(err),
+      onPlayback: (speaking) => {
+        if (store().speaking === speaking || this.browserTts?.isSpeaking) return;
+        store().patch({ speaking });
+        this.modeChanged();
+      },
     });
 
-    if (ttsMode === 'browser' && BrowserTTS.isSupported()) {
+    if (BrowserTTS.isSupported()) {
       this.browserTts = new BrowserTTS({
         voiceURI: opts.ttsVoiceURI,
         onWord: markWord,
         onSpeakingChange: (speaking) => {
           signals.speaking = speaking;
           store().patch({ speaking });
+          this.modeChanged();
         },
       });
     } else {
       this.browserTts = null;
-      if (ttsMode === 'browser') {
-        console.warn('[controller] browser TTS unsupported; falling back to server frames');
-      }
     }
   }
 
@@ -74,14 +106,36 @@ export class Controller {
   }
 
   async stop() {
+    closeActivity();
+    clearTimeout(this.followUpTimer);
+    this.meeting.stop();
     this.browserTts?.cancel();
     await this.audio.stop();
     this.ws.stop();
   }
 
+  /** Silence the current turn, including speech that has not arrived yet. */
+  private hush() {
+    this.stoppedTurn = this.turnId;
+    this.browserTts?.cancel();
+    this.audio.silence();
+  }
+
+  /** Tell the server whether to make speech at all. */
+  private announceVoice() {
+    const enabled = store().settings.voice && this.ttsMode !== 'browser';
+    this.ws.send({ type: 'client.voice', enabled });
+  }
+
+  private speaksLocally(turnId: string): boolean {
+    if (!store().settings.voice || turnId === this.stoppedTurn) return false;
+    return !this.serverVoice || turnId === this.fallbackTurn;
+  }
+
   /** Start listening. Anything Friday is saying or doing is interrupted. */
   talk() {
     if (!store().connected) return;
+    void openActivity();
     void this.audio.manualStart();
   }
 
@@ -103,46 +157,218 @@ export class Controller {
   interrupt() {
     if (['idle', 'offline', 'error'].includes(deriveMode(store()))) return;
     this.stopRequested = true;
-    this.browserTts?.cancel();
+    this.voiceTurn = false;
+    this.heard = false;
+    this.hush();
     playCue('stop');
     void this.audio.interrupt('manual');
   }
 
   reset() {
     this.stopRequested = true;
-    this.browserTts?.cancel();
+    this.hush();
     this.ws.send({ type: 'client.reset' });
     store().reset();
   }
 
   sendText(text: string): boolean {
     if (!text.trim() || !store().connected) return false;
-    this.browserTts?.cancel();
+    this.hush();
     store().patch({ lastError: null, hint: null });
+    this.voiceTurn = false;
     playCue('sent');
+    activity.begin(text.trim());
+    void openActivity();
     this.ws.send({ type: 'client.text', text: text.trim() });
     return true;
   }
 
   toggleVoice() {
     store().toggle('voice');
-    if (!store().settings.voice) {
-      this.browserTts?.cancel();
-      this.audio.silence();
+    this.announceVoice();
+    if (!store().settings.voice) this.hush();
+  }
+
+  toggleActivity() {
+    store().toggle('activity');
+    if (!store().settings.activity) closeActivity();
+    else if (!['idle', 'offline', 'error'].includes(deriveMode(store()))) void openActivity();
+  }
+
+  // ---- permissions, screen, reminders, meetings -------------------------
+
+  answerAsk(id: string, allow: boolean) {
+    this.ws.send({ type: 'client.permission.answer', id, allow });
+    store().patch({ asks: store().asks.filter((a) => a.id !== id) });
+  }
+
+  setPermission(scope: Scope, allow: boolean) {
+    this.ws.send({ type: 'client.permission.set', scope, allow });
+  }
+
+  cancelUpcoming(id: string) {
+    this.ws.send({ type: 'client.upcoming.cancel', id });
+  }
+
+  dismissAlert(id: string) {
+    store().patch({ alerts: store().alerts.filter((a) => a.id !== id) });
+    if (this.spokenAlert?.id === id && deriveMode(store()) === 'speaking') this.hush();
+  }
+
+  /** Take the picture Friday asked for, or refuse. */
+  async shareScreen(allow: boolean) {
+    const ask = store().screenAsk;
+    if (!ask) return;
+    store().patch({ screenAsk: null });
+    const jpegBase64 = allow ? await takeScreenPicture().catch(() => null) : null;
+    this.ws.send({ type: 'client.screen', id: ask.id, jpegBase64 });
+  }
+
+  private async screenRequested(id: string) {
+    // The click on "Allow" is often recent enough to open the browser's picker.
+    if (navigator.userActivation?.isActive) {
+      const picture = await takeScreenPicture().catch((err: Error) => err);
+      const blocked = picture instanceof Error && picture.name === 'InvalidStateError';
+      if (!blocked) {
+        this.ws.send({ type: 'client.screen', id, jpegBase64: picture instanceof Error ? null : picture });
+        return;
+      }
+    }
+    store().patch({ screenAsk: { id, expiresAt: Date.now() + 60_000 } });
+    this.notify('Friday wants to look at your screen', 'Choose what to show, or cancel.');
+  }
+
+  async startMeeting(source: MeetingSource) {
+    store().patch({ popup: null, lastError: null });
+    try {
+      await this.meeting.pick(source);
+    } catch (err) {
+      if ((err as Error).name !== 'NotAllowedError') this.fail((err as Error).message);
+      return;
+    }
+    this.ws.send({ type: 'client.meeting.start' });
+  }
+
+  stopMeeting() {
+    this.meeting.stop();
+    this.ws.send({ type: 'client.meeting.stop' });
+  }
+
+  private meetingChanged(startedAt: number | null, text: string) {
+    const was = store().meeting.startedAt;
+    store().patch({ meeting: { startedAt, text } });
+    if (startedAt === null) this.meeting.stop();
+    else if (was === null) {
+      this.meeting.start(() => this.stopMeeting()).catch((err) => {
+        this.stopMeeting();
+        this.handleMicError(err as Error);
+      });
     }
   }
 
+  private showAlert(alert: Alert) {
+    store().patch({ alerts: [...store().alerts, alert] });
+    playCue('alert');
+    this.notify(alert.title, alert.body);
+    const mode = deriveMode(store());
+    if (store().meeting.startedAt !== null || (mode !== 'idle' && mode !== 'error')) return;
+    this.spokenAlert = alert;
+    if (this.speaksLocally(`alert:${alert.id}`)) this.speakAlert(alert);
+  }
+
+  private speakAlert(alert: Alert) {
+    this.browserTts?.feed(`${alert.title}. ${alert.body}`);
+    this.browserTts?.flush();
+  }
+
+  private notify(title: string, body: string) {
+    if (!document.hidden || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const note = new Notification(title, { body, silent: true });
+    note.onclick = () => {
+      window.focus();
+      note.close();
+    };
+  }
+
+  // ---- hands-free -------------------------------------------------------
+
+  toggleHandsFree() {
+    store().toggle('handsFree');
+    void this.applyHandsFree();
+  }
+
+  private async applyHandsFree() {
+    if (!store().settings.handsFree) {
+      store().patch({ handsFree: 'off' });
+      await this.audio.stopAmbient();
+      return;
+    }
+    if (!store().connected || store().handsFree !== 'off') return;
+    store().patch({ handsFree: 'loading' });
+    try {
+      await this.audio.startAmbient();
+    } catch (err) {
+      this.handsFreeFailed();
+      this.handleMicError(err as Error);
+      return;
+    }
+    this.ws.send({ type: 'client.hotword.warm' });
+  }
+
+  private handsFreeFailed() {
+    if (store().settings.handsFree) store().toggle('handsFree');
+    store().patch({ handsFree: 'off' });
+    void this.audio.stopAmbient();
+  }
+
+  private listenFor(): 'nothing' | 'name' | 'anything' {
+    const s = store();
+    const mode = deriveMode(s);
+    if (s.handsFree === 'off' || s.handsFree === 'loading' || s.meeting.startedAt !== null) return 'nothing';
+    if ((mode !== 'idle' && mode !== 'error') || Date.now() < this.busyUntil + ECHO_MS) return 'nothing';
+    return s.handsFree === 'follow-up' ? 'anything' : 'name';
+  }
+
+  private modeChanged() {
+    const s = store();
+    const mode = deriveMode(s);
+    activity.mode(mode);
+    if (mode !== 'idle') {
+      this.busyUntil = Date.now();
+      clearTimeout(this.followUpTimer);
+      if (s.handsFree === 'follow-up') s.patch({ handsFree: 'on' });
+      return;
+    }
+    if (s.handsFree !== 'on' || !this.voiceTurn) return;
+    this.voiceTurn = false;
+    this.busyUntil = Date.now();
+    s.patch({ handsFree: 'follow-up' });
+    clearTimeout(this.followUpTimer);
+    this.followUpTimer = setTimeout(() => {
+      if (store().handsFree === 'follow-up') store().patch({ handsFree: 'on' });
+    }, FOLLOW_UP_MS);
+  }
+
   private beginListening() {
-    this.browserTts?.cancel();
+    this.hush();
+    this.voiceTurn = false;
     this.heard = false;
     this.stopRequested = false;
     store().patch({ lastError: null, hint: null, partial: '', listeningSince: Date.now() });
     playCue('wake');
+    activity.begin();
+    void openActivity();
   }
 
   private handleConnection(connected: boolean) {
     store().patch(connected ? { connected } : { connected, phase: 'idle', partial: '' });
-    if (!connected) this.phase = 'idle';
+    if (!connected) {
+      this.phase = 'idle';
+      this.meeting.stop();
+      void this.audio.stopAmbient();
+      store().patch({ handsFree: 'off', asks: [], screenAsk: null, research: null, meeting: { startedAt: null, text: '' } });
+    }
+    this.modeChanged();
   }
 
   private handleMicError(err: Error) {
@@ -161,6 +387,7 @@ export class Controller {
 
   private fail(message: string) {
     store().patch({ lastError: message });
+    this.modeChanged();
     playCue('error');
   }
 
@@ -170,13 +397,16 @@ export class Controller {
     if (phase === previous) return;
     this.phase = phase;
     store().patch({ phase });
+    if (phase === 'thinking') activity.thinking();
+    if (phase === 'idle') this.voiceTurn = this.heard && !this.stopRequested;
+    this.modeChanged();
 
     if (phase === 'thinking' && previous === 'transcribing') this.thinkingSince = performance.now();
     if (phase === 'interrupted' || phase === 'error') this.browserTts?.cancel();
     if (phase === 'idle') {
       const wasListening = previous === 'listening' || previous === 'transcribing';
       const hint =
-        wasListening && !this.heard && !this.stopRequested
+        wasListening && !this.heard && !this.stopRequested && !store().lastError && store().handsFree === 'off'
           ? "I didn't catch anything. Try again a little closer to the microphone."
           : null;
       store().patch({ partial: '', hint });
@@ -186,9 +416,61 @@ export class Controller {
 
   private handleEvent(ev: any) {
     const s = store();
+    if (ev.turnId) this.turnId = ev.turnId;
     switch (ev.type) {
       case 'server.hello':
-        s.patch({ llm: ev.llm });
+        this.serverVoice = ev.voice.tts !== null && this.ttsMode !== 'browser';
+        this.announceVoice();
+        void this.applyHandsFree();
+        s.patch({
+          llm: ev.llm,
+          voice: { stt: ev.voice.stt, tts: this.serverVoice ? ev.voice.tts : null },
+          voiceProblem: null,
+          availableTools: ev.tools,
+          memoryAvailable: ev.memory,
+        });
+        break;
+      case 'server.permissions':
+        s.patch({ permissions: ev.permissions });
+        break;
+      case 'server.permission.ask':
+        if (s.asks.some((a) => a.id === ev.ask.id)) break;
+        s.patch({ asks: [...s.asks, ev.ask] });
+        playCue('alert');
+        this.notify('Friday needs your permission', 'Open Friday to answer. No answer counts as a no.');
+        break;
+      case 'server.permission.closed':
+        s.patch({ asks: s.asks.filter((a) => a.id !== ev.id) });
+        break;
+      case 'server.upcoming':
+        s.patch({ upcoming: ev.items });
+        break;
+      case 'server.alert':
+        this.showAlert(ev.alert);
+        break;
+      case 'server.research':
+        s.patch({ research: ev.text });
+        break;
+      case 'server.hotword':
+        this.audio.nameChecked(ev.id, ev.matched);
+        break;
+      case 'server.hotword.ready':
+        if (ev.error) {
+          this.handsFreeFailed();
+          this.fail(`Hands-free could not start: ${ev.error}`);
+        } else if (s.settings.handsFree) s.patch({ handsFree: 'on' });
+        break;
+      case 'server.screen.request':
+        void this.screenRequested(ev.id);
+        break;
+      case 'server.meeting':
+        this.meetingChanged(ev.startedAt, ev.text);
+        break;
+      case 'server.memory':
+        s.patch({ memoryAvailable: ev.available });
+        break;
+      case 'server.step':
+        activity.server(ev.step);
         break;
       case 'server.system':
         s.pushSystem({
@@ -213,6 +495,7 @@ export class Controller {
         } else {
           s.patch({ partial: ev.segment.text });
         }
+        activity.heard(store().messages.at(-1)?.turnId === ev.turnId ? [store().messages.at(-1)?.text, store().partial].filter(Boolean).join(' ') : ev.segment.text);
         break;
       case 'server.assistant.delta':
         if (this.thinkingSince > 0) {
@@ -222,20 +505,41 @@ export class Controller {
           if (!s.settings.voice) playCue('reply');
         }
         s.appendMessage(ev.turnId, 'friday', ev.text);
-        if (s.settings.voice) this.browserTts?.feed(ev.text);
+        activity.writing(ev.text);
+        if (this.speaksLocally(ev.turnId)) this.browserTts?.feed(ev.text);
         break;
       case 'server.assistant.message':
+        activity.written();
+        this.writtenTurn = ev.turnId;
         this.browserTts?.flush();
         break;
       case 'server.tool.update':
         s.upsertTool(ev.tool);
+        activity.tool(ev.tool);
         // Say what came before a tool call instead of holding it until the end.
         if (ev.tool.status === 'pending') this.browserTts?.flush();
         break;
       case 'server.tts.frame':
-        // Server-rendered audio. Ignore when we're driving TTS in the browser.
-        if (!this.browserTts && s.settings.voice) this.audio.handlePCMFrameFromServer(ev.pcmBase64);
+        // Never play both voices: frames are dropped whenever the browser speaks.
+        if (!this.serverVoice || !s.settings.voice) break;
+        if (ev.turnId === this.stoppedTurn || ev.turnId === this.fallbackTurn) break;
+        this.audioTurn = ev.turnId;
+        s.patch({ voiceProblem: null });
+        this.audio.handlePCMFrameFromServer(ev.pcmBase64);
         break;
+      case 'server.tts.failed': {
+        s.patch({ voiceProblem: ev.reason });
+        this.fallbackTurn = ev.turnId;
+        if (this.audioTurn === ev.turnId || !this.speaksLocally(ev.turnId)) break;
+        if (this.spokenAlert && ev.turnId === `alert:${this.spokenAlert.id}`) {
+          this.speakAlert(this.spokenAlert);
+          break;
+        }
+        const written = s.messages.find((m) => m.turnId === ev.turnId && m.role === 'friday');
+        if (written) this.browserTts?.feed(written.text);
+        if (this.writtenTurn === ev.turnId) this.browserTts?.flush();
+        break;
+      }
       case 'server.tts.end':
         this.ws.send({ type: 'client.tts.ended', turnId: ev.turnId });
         break;
@@ -263,6 +567,12 @@ export class Controller {
         break;
       case 'ui.show_image':
         s.pushCard({ ...base, kind: 'image', url: payload.url, body: payload.caption });
+        break;
+      case 'ui.show_draft':
+        s.pushCard({ ...base, kind: 'draft', title: payload.title, body: payload.body, to: payload.to, subject: payload.subject });
+        break;
+      case 'ui.show_report':
+        s.pushCard({ ...base, kind: 'report', title: payload.title, body: payload.body, sources: payload.sources });
         break;
       case 'ui.clear':
         s.clearCards(payload.id);

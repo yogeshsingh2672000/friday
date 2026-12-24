@@ -48,6 +48,8 @@ export function SystemPanel() {
 
 export function LinkPanel() {
   const llm = useFridayStore((s) => s.llm);
+  const voice = useFridayStore((s) => s.voice);
+  const problem = useFridayStore((s) => s.voiceProblem);
   const connected = useFridayStore((s) => s.connected);
   const firstWord = useFridayStore((s) => s.firstWordMs);
   const roundTrip = useFridayStore((s) => s.roundTripMs);
@@ -58,6 +60,10 @@ export function LinkPanel() {
         <dd>{llm ? (PROVIDER_LABELS[llm.provider] ?? llm.provider) : '–'}</dd>
         <dt>Model</dt>
         <dd>{llm?.model ?? '–'}</dd>
+        <dt>Hears with</dt>
+        <dd>{voice?.stt ?? '–'}</dd>
+        <dt>Speaks with</dt>
+        <dd title={problem ?? undefined}>{!voice ? '–' : problem ? `Browser (${voice.tts} failed)` : (voice.tts ?? 'Browser')}</dd>
         <dt>First word</dt>
         <dd>{millis(firstWord)}</dd>
         <dt>Link</dt>

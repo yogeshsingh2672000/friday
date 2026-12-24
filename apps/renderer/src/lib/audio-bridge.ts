@@ -16,6 +16,15 @@ import { clearMic, pushMicFrame, signals } from './signals';
  * Browser speech is not covered by the mic's echo cancellation, so talking over
  * Friday has to be clearly louder than Friday's own voice from the speakers.
  */
+/** Tuned to notice normal speech across a desk while Friday is waiting. */
+const AMBIENT: VADConfig = { speechThreshold: 0.014, triggerFrames: 4, silenceFrames: 30 };
+/** Sound kept from before speech was noticed, so the first syllable survives. */
+const PRE_ROLL = 25;
+/** 1.5 s: enough to hear "Hey Friday". */
+const NAME_FRAMES = 75;
+/** 10 s, a limit on what waits for the check to answer. */
+const MAX_WAITING_FRAMES = 500;
+
 const BARGE_IN: VADConfig = { speechThreshold: 0.06, triggerFrames: 8, silenceFrames: 25 };
 
 export interface AudioBridgeOptions {
@@ -25,6 +34,10 @@ export interface AudioBridgeOptions {
   /** A turn is starting, from the wake word or a button. */
   onWake?: () => void;
   onMicError?: (err: Error) => void;
+  /** While waiting: ignore sound, listen for the name, or take anything said. */
+  listenFor?: () => 'nothing' | 'name' | 'anything';
+  /** Server speech started or stopped being audible. */
+  onPlayback?: (playing: boolean) => void;
 }
 
 /**
@@ -45,6 +58,14 @@ export class AudioBridge {
   private seq = 0;
   /** True from wake until the server is listening; see `notifyPhase`. */
   private awaitingTurn = false;
+
+  private ambient: Microphone | null = null;
+  private ambientVad = new EnergyVAD(AMBIENT);
+  private recent: Int16Array[] = [];
+  /** What is being said right now, while it is unclear whether it is for Friday. */
+  private heardNow: { id: number; frames: Int16Array[]; asked: boolean } | null = null;
+  private heardId = 0;
+  private ignoring = false;
 
   constructor(private readonly opts: AudioBridgeOptions) {
     if (opts.accessKey && opts.accessKey.trim().length > 0) {
@@ -75,11 +96,94 @@ export class AudioBridge {
     this.playback = new PCMPlayback({
       sampleRate: 24000,
       onLevel: (level) => (signals.playbackLevel = level),
+      onEnded: () => this.opts.onPlayback?.(false),
     });
     await this.playback.start();
   }
 
+  /** Keep the microphone open and wait for the name. */
+  async startAmbient(): Promise<void> {
+    if (this.ambient) return;
+    const mic = new Microphone({
+      onFrame: (frame) => this.handleAmbientFrame(frame),
+      onError: (err) => console.error('[audio:ambient]', err),
+    });
+    this.ambient = mic;
+    try {
+      await mic.start();
+    } catch (err) {
+      if (this.ambient === mic) this.ambient = null;
+      throw err;
+    }
+    if (this.ambient !== mic) await mic.stop();
+  }
+
+  async stopAmbient(): Promise<void> {
+    const mic = this.ambient;
+    this.ambient = null;
+    this.forgetAmbient();
+    await mic?.stop();
+  }
+
+  /** The server's answer to whether a piece of speech began with the name. */
+  nameChecked(id: number, matched: boolean): void {
+    const said = this.heardNow;
+    if (!said || said.id !== id) return;
+    this.heardNow = null;
+    if (matched) this.beginWith(said.frames);
+    else this.ignoring = true;
+  }
+
+  private forgetAmbient(): void {
+    this.heardNow = null;
+    this.recent = [];
+    this.ignoring = false;
+    this.ambientVad.reset();
+  }
+
+  private handleAmbientFrame(frame: Int16Array): void {
+    // One open microphone serves both waiting and talking.
+    if (this.capturing) {
+      if (!this.mic) this.handleMicFrame(frame);
+      return;
+    }
+    const wanted = this.opts.listenFor?.() ?? 'nothing';
+    if (wanted === 'nothing') {
+      this.forgetAmbient();
+      return;
+    }
+    const { speaking } = this.ambientVad.process(frame);
+    if (this.ignoring) {
+      if (speaking) return;
+      this.ignoring = false;
+    }
+    const said = this.heardNow;
+    if (!said) {
+      this.recent.push(frame);
+      if (this.recent.length > PRE_ROLL) this.recent.shift();
+      if (!speaking) return;
+      const frames = this.recent;
+      this.recent = [];
+      if (wanted === 'anything') this.beginWith(frames);
+      else this.heardNow = { id: ++this.heardId, frames, asked: false };
+      return;
+    }
+    said.frames.push(frame);
+    if (!said.asked && (said.frames.length >= NAME_FRAMES || !speaking)) {
+      said.asked = true;
+      this.opts.ws.send({ type: 'client.hotword', id: said.id, pcmBase64: int16ToBase64(join(said.frames)) });
+    }
+    if (said.frames.length > MAX_WAITING_FRAMES) this.heardNow = null;
+  }
+
+  /** Start a turn with sound that was already recorded. */
+  private beginWith(frames: Int16Array[]): void {
+    void this.handleWake('friday');
+    for (const frame of frames) this.handleMicFrame(frame);
+  }
+
   async stop() {
+    await this.stopAmbient();
     await this.stopCapture();
     if (this.wake) {
       try {
@@ -101,7 +205,7 @@ export class AudioBridge {
   async interrupt(reason: 'user_voice' | 'manual' | 'wake') {
     this.awaitingTurn = false;
     this.opts.ws.send({ type: 'client.interrupt', reason });
-    this.playback?.interrupt();
+    this.silence();
     await this.stopCapture();
   }
 
@@ -114,12 +218,14 @@ export class AudioBridge {
   /** Drop any audio still queued for playback. */
   silence() {
     this.playback?.interrupt();
+    this.opts.onPlayback?.(false);
   }
 
   handlePCMFrameFromServer(b64: string) {
     if (!this.playback) return;
     const pcm = base64ToInt16(b64);
     this.playback.enqueue(pcm);
+    this.opts.onPlayback?.(true);
   }
 
   flushPlayback() {
@@ -134,7 +240,7 @@ export class AudioBridge {
     // Tell server we woke; server begins a turn.
     this.opts.ws.send({ type: 'client.wake', confidence: 1.0, keyword });
     // If the assistant was speaking, interrupt locally too.
-    if (this.playback) this.playback.interrupt();
+    this.silence();
     await this.startCapture();
   }
 
@@ -143,6 +249,11 @@ export class AudioBridge {
     this.capturing = true;
     this.seq = 0;
     this.vad.reset();
+    if (this.ambient?.isRunning) {
+      this.forgetAmbient();
+      this.opts.ws.send({ type: 'client.audio.start', sampleRate: 16000, channels: 1 });
+      return;
+    }
 
     const mic = new Microphone({
       targetSampleRate: 16000,
@@ -230,4 +341,14 @@ export class AudioBridge {
       // but for simplicity we let stopCapture run on tts.end / idle.
     }
   }
+}
+
+function join(frames: Int16Array[]): Int16Array {
+  const out = new Int16Array(frames.reduce((n, f) => n + f.length, 0));
+  let at = 0;
+  for (const f of frames) {
+    out.set(f, at);
+    at += f.length;
+  }
+  return out;
 }

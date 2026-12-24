@@ -8,15 +8,23 @@ import {
   getLogger,
   int16ToBase64,
   type ClientToServer,
+  type Alert,
+  type PermissionStatus,
+  type Scope,
   type ServerToClient,
+  SCOPES,
 } from '@friday/shared';
 import type { Pipeline, PipelineEvents } from './pipeline.js';
 import type { FridayStateMachine } from './state-machine.js';
-import type { UIEventMap } from '@friday/tools';
+import type { PermissionGate, Planner, Researcher, UIEventMap } from '@friday/tools';
+import type { MeetingRecorder } from './meeting.js';
+import type { WakeWordDetector } from './wake-word.js';
 import { createStatsSampler } from './system-stats.js';
 
 const log = getLogger('orchestrator:ws');
 const STATS_INTERVAL_MS = 2000;
+const SCREEN_WAIT_MS = 60_000;
+const MAX_SCREEN_CHARS = 6_000_000;
 
 export interface WSServerOptions {
   host: string;
@@ -27,6 +35,18 @@ export interface WSServerOptions {
   uiBus: EventBus<UIEventMap>;
   /** Shown in the renderer's link panel. */
   llm: { provider: string; model: string };
+  voice: { stt: string; tts: string | null };
+  /** Pages that may connect. Any other website open in the browser is refused. */
+  allowedOrigins: string[];
+  gate: PermissionGate;
+  /** Kinds of personal data that are set up. */
+  ready: Set<Scope>;
+  planner: Planner;
+  researcher: Researcher | null;
+  meeting: MeetingRecorder;
+  wakeWord: WakeWordDetector;
+  /** Shown in the renderer's list of abilities. */
+  tools: Array<{ name: string; description: string }>;
 }
 
 /**
@@ -38,12 +58,24 @@ export class WSServer {
   private wss: WebSocketServer | null = null;
   private clients = new Set<WebSocket>();
   private subs: Array<{ unsubscribe(): void }> = [];
+  private screenRequests = new Map<string, (jpegBase64: string | null) => void>();
   private statsTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly opts: WSServerOptions) {}
 
   async start(): Promise<void> {
-    this.wss = new WebSocketServer({ host: this.opts.host, port: this.opts.port });
+    this.wss = new WebSocketServer({
+      host: this.opts.host,
+      port: this.opts.port,
+      maxPayload: 16_000_000,
+      // A click on "Allow" reaches the server through this socket, so a website
+      // that could open it could give itself permission.
+      verifyClient: ({ origin }: { origin?: string }) => {
+        const ok = origin !== undefined && this.opts.allowedOrigins.includes(origin);
+        if (!ok) log.warn({ origin }, 'connection refused: not a page listed in FRIDAY_ALLOWED_ORIGINS');
+        return ok;
+      },
+    });
     this.wss.on('connection', (ws) => this.handleConnection(ws));
     this.wss.on('error', (err) => log.error({ err }, 'wss error'));
 
@@ -94,7 +126,70 @@ export class WSServer {
     }
   }
 
+  get hasClient(): boolean {
+    return this.clients.size > 0;
+  }
+
+  /** Ask the page for a picture of whatever the user picks. */
+  captureScreen(): Promise<string> {
+    if (!this.hasClient) return Promise.reject(new Error('Friday is not open in a browser.'));
+    const id = nanoid(16);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => done(null), SCREEN_WAIT_MS);
+      const done = (jpeg: string | null) => {
+        clearTimeout(timer);
+        if (!this.screenRequests.delete(id)) return;
+        if (jpeg) resolve(jpeg);
+        else reject(new Error('The user did not share their screen.'));
+      };
+      this.screenRequests.set(id, done);
+      this.broadcast({ type: 'server.screen.request', id });
+    });
+  }
+
+  alert(alert: Alert): void {
+    this.broadcast({ type: 'server.alert', alert });
+    // Nobody wants a voice cutting into a meeting that is being written down.
+    if (!this.opts.meeting.active) {
+      void this.opts.pipeline.announce(`alert:${alert.id}`, `${alert.title}. ${alert.body}`);
+    }
+  }
+
+  private get permissions(): PermissionStatus[] {
+    const { gate, ready } = this.opts;
+    return (Object.keys(SCOPES) as Scope[]).map((scope) => ({
+      scope,
+      ready: ready.has(scope),
+      expiresAt: gate.expiresAt(scope),
+    }));
+  }
+
   private wireEvents() {
+    const { gate, planner, meeting, researcher } = this.opts;
+    this.subs.push(
+      gate.bus.on('ask', (ask) => this.broadcast({ type: 'server.permission.ask', ask })),
+      gate.bus.on('closed', ({ id }) => this.broadcast({ type: 'server.permission.closed', id })),
+      gate.bus.on('changed', () =>
+        this.broadcast({ type: 'server.permissions', permissions: this.permissions }),
+      ),
+      planner.bus.on('changed', () =>
+        this.broadcast({ type: 'server.upcoming', items: planner.upcoming }),
+      ),
+      planner.bus.on('alert', (a) => this.alert(a)),
+      meeting.bus.on('status', (s) => this.broadcast({ type: 'server.meeting', ...s })),
+      meeting.bus.on('alert', (a) => this.alert(a)),
+      meeting.bus.on('notes', (n) => this.opts.uiBus.emit('ui.show_report', { ...n, sources: [] })),
+    );
+    if (researcher) {
+      this.subs.push(
+        researcher.bus.on('alert', (a) => this.alert(a)),
+        researcher.bus.on('progress', ({ text }) => this.broadcast({ type: 'server.research', text })),
+        researcher.bus.on('report', (r) =>
+          this.opts.uiBus.emit('ui.show_report', { id: r.id, title: r.question, body: r.body, sources: r.sources }),
+        ),
+      );
+    }
+
     const { state, pipelineBus, uiBus } = this.opts;
 
     this.subs.push(
@@ -128,6 +223,12 @@ export class WSServer {
       pipelineBus.on('tool.update', ({ turnId, tool }) =>
         this.broadcast({ type: 'server.tool.update', tool, turnId }),
       ),
+      pipelineBus.on('turn.step', ({ turnId, step }) =>
+        this.broadcast({ type: 'server.step', turnId, step }),
+      ),
+      pipelineBus.on('memory.status', ({ available }) =>
+        this.broadcast({ type: 'server.memory', available }),
+      ),
       pipelineBus.on('tts.start', ({ turnId, sampleRate }) =>
         this.broadcast({ type: 'server.tts.start', turnId, sampleRate, mime: 'audio/pcm' }),
       ),
@@ -137,6 +238,9 @@ export class WSServer {
       }),
       pipelineBus.on('tts.end', ({ turnId }) =>
         this.broadcast({ type: 'server.tts.end', turnId }),
+      ),
+      pipelineBus.on('tts.failed', ({ turnId, reason }) =>
+        this.broadcast({ type: 'server.tts.failed', turnId, reason }),
       ),
       pipelineBus.on('pipeline.error', ({ error, recoverable }) =>
         this.broadcast({ type: 'server.error', message: error.message, recoverable }),
@@ -165,10 +269,17 @@ export class WSServer {
       sessionId: this.opts.state.sessionId,
       serverTime: Date.now(),
       llm: this.opts.llm,
+      voice: this.opts.voice,
+      tools: this.opts.tools,
+      memory: this.opts.pipeline.memoryAvailable,
     };
     ws.send(encodeEvent(hello));
     // immediately push current state so the renderer can hydrate.
     ws.send(encodeEvent({ type: 'server.state', state: this.opts.state.snapshot() }));
+    ws.send(encodeEvent({ type: 'server.permissions', permissions: this.permissions }));
+    ws.send(encodeEvent({ type: 'server.upcoming', items: this.opts.planner.upcoming }));
+    ws.send(encodeEvent({ type: 'server.meeting', ...this.opts.meeting.status }));
+    for (const ask of this.opts.gate.open) ws.send(encodeEvent({ type: 'server.permission.ask', ask }));
 
     ws.on('message', async (raw) => {
       try {
@@ -181,6 +292,8 @@ export class WSServer {
 
     ws.on('close', () => {
       this.clients.delete(ws);
+      // The microphone went with the page, so there is nothing left to write down.
+      if (!this.hasClient && this.opts.meeting.active) void this.opts.meeting.stop();
       log.info({ clientId }, 'client disconnected');
     });
 
@@ -236,6 +349,44 @@ export class WSServer {
       }
       case 'client.tts.ended':
         // Renderer confirms playback drained — no-op server-side for now.
+        break;
+      case 'client.permission.answer':
+        this.opts.gate.answer(msg.id, msg.allow);
+        break;
+      case 'client.permission.set':
+        this.opts.gate.set(msg.scope, msg.allow === true);
+        break;
+      case 'client.upcoming.cancel':
+        this.opts.planner.cancel(msg.id);
+        break;
+      case 'client.screen': {
+        const jpeg = msg.jpegBase64;
+        const valid = typeof jpeg === 'string' && jpeg.length < MAX_SCREEN_CHARS && jpeg.startsWith('/9j/');
+        this.screenRequests.get(msg.id)?.(valid ? jpeg : null);
+        break;
+      }
+      case 'client.hotword': {
+        const matched = await this.opts.wakeWord.heard(base64ToInt16(msg.pcmBase64));
+        ws.send(encodeEvent({ type: 'server.hotword', id: msg.id, matched }));
+        break;
+      }
+      case 'client.hotword.warm':
+        this.opts.wakeWord.warm().then(
+          () => ws.send(encodeEvent({ type: 'server.hotword.ready', error: null })),
+          (err: Error) => ws.send(encodeEvent({ type: 'server.hotword.ready', error: err.message })),
+        );
+        break;
+      case 'client.meeting.start':
+        await this.opts.meeting.start();
+        break;
+      case 'client.meeting.audio':
+        this.opts.meeting.push(base64ToInt16(msg.pcmBase64));
+        break;
+      case 'client.meeting.stop':
+        await this.opts.meeting.stop();
+        break;
+      case 'client.voice':
+        this.opts.pipeline.voiceEnabled = msg.enabled;
         break;
       case 'client.reset':
         await this.opts.pipeline.interrupt('manual');

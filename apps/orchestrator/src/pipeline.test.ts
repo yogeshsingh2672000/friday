@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventBus } from '@friday/shared';
+import { PermissionGate } from '@friday/tools';
 import { AgentRouter, ToolRegistry, type LLMProvider, type StreamEvent } from '@friday/llm';
 import { FridayStateMachine } from './state-machine.js';
 import { InterruptionManager } from './interruption.js';
@@ -15,8 +19,11 @@ function setup(run: LLMProvider['run']) {
   state.bus.on('phase', ({ phase }) => void phases.push(phase));
   bus.on('pipeline.error', ({ error }) => void errors.push(error.message));
   bus.on('assistant.delta', (d) => void (text += d.text));
+  const gate = new PermissionGate({ file: join(mkdtempSync(join(tmpdir(), 'friday-')), 'p.json') });
+  gate.set('memory', true);
   const cfg: PipelineConfig = {
     state,
+    gate,
     bus,
     llm,
     interrupts: new InterruptionManager(),
@@ -24,13 +31,14 @@ function setup(run: LLMProvider['run']) {
     store: { search: async () => [] } as any,
     summariser: { compact: async (_: string, h: unknown) => h } as any,
     router: new AgentRouter(llm),
-    deepgramApiKey: 'k',
-    deepgramModel: 'm',
-    deepgramLanguage: 'en',
-    elevenLabsApiKey: '',
-    elevenLabsVoiceId: '',
-    elevenLabsModel: '',
-    disableTts: true,
+    createStt: () => ({
+      on: () => () => {},
+      open: async () => {},
+      send: () => {},
+      finish: async () => {},
+      close: async () => {},
+    }),
+    createTts: null,
     maxTokens: 10,
   };
   const pipeline = new Pipeline(cfg);
@@ -43,6 +51,43 @@ function setup(run: LLMProvider['run']) {
 }
 
 describe('Pipeline', () => {
+  it('reads no memory without permission', async () => {
+    const s = setup(async function* () {
+      yield { type: 'text_delta', text: 'ok' };
+    });
+    s.cfg.gate.set('memory', false);
+    const search = vi.fn(async () => []);
+    s.cfg.store = { search } as any;
+    await s.say('hi');
+    await vi.waitFor(() => expect(s.text()).toBe('ok'));
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it('hides earlier answers once their permission has ended', async () => {
+    const seen: string[] = [];
+    const s = setup(async function* (opts) {
+      seen.push(JSON.stringify(opts.messages));
+      const turnId = s.state.snapshot().turnId!;
+      if (seen.length === 1) await s.cfg.gate.ensure(['email'], turnId);
+      yield { type: 'text_delta', text: seen.length === 1 ? 'Rent is due' : 'ok' };
+    });
+    const next = async (t: string) => {
+      const count = seen.length;
+      await s.say(t);
+      await vi.waitFor(() => expect(seen.length).toBe(count + 1));
+      await vi.waitFor(() => expect(s.state.phase).toBe('idle'));
+    };
+    s.cfg.gate.set('email', true);
+    await next('any mail?');
+    await next('thanks');
+    // The second answer could repeat the first, so it is private too.
+    s.cfg.gate.set('email', false);
+    await next('and now?');
+    expect(seen[1]).toContain('Rent is due');
+    expect(seen[2]).not.toContain('Rent is due');
+    expect(seen[2]!.match(/Removed/g)).toHaveLength(2);
+  });
+
   it('routes and searches memory at the same time', async () => {
     const s = setup(async function* () {
       yield { type: 'text_delta', text: 'ok' };
@@ -148,5 +193,43 @@ describe('Pipeline', () => {
     await vi.waitFor(() => expect(s.state.phase).toBe('idle'));
     expect(s.errors).toEqual([]);
     expect(s.text()).toBe('start0 start1 end1 ');
+  });
+
+  it('falls back to the client voice when server speech fails, and still ends the turn', async () => {
+    const s = setup(async function* () {
+      yield { type: 'text_delta', text: 'Hello. ' };
+      await new Promise((r) => setTimeout(r, 20));
+      yield { type: 'text_delta', text: 'Bye.' };
+    });
+    const failed: string[] = [];
+    s.cfg.bus.on('tts.failed', ({ reason }) => void failed.push(reason));
+    let interrupted = 0;
+    s.cfg.createTts = () => ({
+      opensEarly: true,
+      pcmSampleRate: 24000,
+      on: () => () => {},
+      open: () => Promise.reject(new Error('no credit')),
+      feedSentenceAware: () => {},
+      flush: () => {},
+      finish: () => new Promise(() => {}),
+      interrupt: () => void interrupted++,
+    });
+    await s.say('hi');
+    await vi.waitFor(() => expect(s.state.phase).toBe('idle'));
+    expect(failed).toEqual(['no credit']);
+    expect(interrupted).toBe(1);
+    expect(s.text()).toBe('Hello. Bye.');
+  });
+
+  it('makes no speech while the client is muted', async () => {
+    const s = setup(async function* () {
+      yield { type: 'text_delta', text: 'ok' };
+    });
+    const createTts = vi.fn();
+    s.cfg.createTts = createTts;
+    s.pipeline.voiceEnabled = false;
+    await s.say('hi');
+    await vi.waitFor(() => expect(s.state.phase).toBe('idle'));
+    expect(createTts).not.toHaveBeenCalled();
   });
 });

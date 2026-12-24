@@ -11,7 +11,7 @@ The repo README is for humans; this file is for you.
 
 Friday is a **two-process voice assistant**: a browser frontend (Vite + React)
 and a Node orchestrator. They talk over a single WebSocket. The orchestrator
-holds all third-party keys (AWS Bedrock, Deepgram, optional ElevenLabs) and
+holds all third-party keys (AWS Bedrock, Sarvam, Deepgram, optional ElevenLabs) and
 runs the STT → Claude → TTS pipeline. The browser handles mic, speakers, and
 UI. **No Electron, no desktop wrapper, no native code.**
 
@@ -94,8 +94,41 @@ on `Pipeline` and call it.
 - The server goes `idle` when the text is done, while browser speech is still playing. UI code must use `useMode()` / `deriveMode()` from `state-store.ts`, not `phase`, to know what Friday is doing.
 - Conversation text lives in memory only. `localStorage` holds the voice/sound/panel switches and nothing else.
 
+### Live activity
+- [`activity.ts`](apps/renderer/src/lib/activity.ts) records one turn's steps from tool, text and `server.step` events. [`activity-window.ts`](apps/renderer/src/lib/activity-window.ts) shows them in a Document Picture-in-Picture window, or an in-page pop-up when that cannot open.
+- `requestWindow()` needs a fresh click or key press. Call `openActivity()` synchronously from the action, never after an `await`.
+- In the separate window use `win.setTimeout` / `win.setInterval`; the Friday tab's own timers are throttled while it is hidden.
+- The "?" list is built from the tools in `server.hello`. A new tool shows up by itself; add it to `ABILITIES` in `Abilities.tsx` for a friendlier entry.
+
+### Permissions for personal data
+- [`permission-gate.ts`](packages/tools/src/permission-gate.ts) is the only place that decides. `has()` compares `Date.now()` with the stored time of the click: valid for 24 h, not extended by use. Never make this depend on model output, and never add a tool that grants, extends or answers a permission.
+- Two layers, keep both: a tool declares `scopes`, which `ToolRegistry.invoke` checks (and asks for); and every reader in [`sources/`](packages/tools/src/sources) calls its `check` immediately before each read.
+- Every tool declares `effect: 'read' | 'friday'`. Friday never acts for the user, so there is no value for sending or changing anything else. Don't add one.
+- A tool that sends model-written text to the web declares `outbound`, so the user is asked when personal data was read this turn.
+- History entries carry `scopes`; `Pipeline.visibleHistory()` hides them once a permission ends. Always build LLM input from it, not from `history`.
+- `WSServer` refuses pages not in `FRIDAY_ALLOWED_ORIGINS`. Without that check any website could click "Allow".
+- All fetching goes through [`safe-get.ts`](packages/tools/src/safe-get.ts), which refuses private addresses. Do not use `fetch` with an address from the model or user.
+- New secrets must be added to `childEnv` in `claude-cli-client.ts`.
+- [`permissions.test.ts`](apps/orchestrator/src/permissions.test.ts) covers all of this; extend it with every new source.
+
+### Hands-free and meetings
+- With hands-free on, `AudioBridge` keeps one microphone open; `listenFor()` in the controller decides whether sound is ignored, checked for the name, or taken as a follow-up.
+- Only the first 1.5 s goes to [`wake-word.ts`](apps/orchestrator/src/wake-word.ts) (Whisper on this computer). Nothing reaches the speech provider before the name matched.
+- [`meeting.ts`](apps/orchestrator/src/meeting.ts) is started only by a click, never by a tool.
+
+### Background work
+- [`planner.ts`](packages/tools/src/planner.ts) (reminders, watches, briefing time) and [`research.ts`](packages/tools/src/research.ts) end in a `server.alert`. `Pipeline.announce` speaks it outside a turn.
+
 ### Browser TTS vs server TTS are mutually exclusive
-- In `controller.ts`, when `ttsMode === 'browser'`, `server.tts.frame` events are **ignored**. Don't change one branch without the other or you'll get duplicated audio.
+- `server.hello` says who speaks (`voice.tts`; null = browser). `Controller.speaksLocally()` and the `server.tts.frame` case must stay opposites, or you get duplicated audio.
+- When server speech fails, `Pipeline.dropTts` nulls `turn.tts` and sends `server.tts.failed`; the renderer then speaks that turn itself.
+- `client.voice` tells the server that the voice is muted, so no speech is generated or paid for.
+
+### Speech providers
+- [`voice.ts`](apps/orchestrator/src/voice.ts) picks them: Sarvam for both directions when `SARVAM_API_KEY` is set, else Deepgram + ElevenLabs/browser. The pipeline only knows the `STTSession` and `TTSSession` interfaces.
+- Sarvam TTS has no cancel message: interrupting means closing the socket. Its session opens at the start of the turn (`opensEarly`) so connecting is never felt.
+- `finish()` must wait for the remaining audio; closing after the last text cuts off the last words.
+- [`sarvam-voice.test.ts`](apps/orchestrator/src/sarvam-voice.test.ts) uses a stand-in server. `pnpm check:voice` tests the real one and prints delays (uses a little credit).
 
 ---
 
@@ -103,7 +136,7 @@ on `Pipeline` and call it.
 
 ### Add a new LLM tool
 1. Pick or create a file in [`packages/tools/src/`](packages/tools/src) (e.g. `system-tools.ts`).
-2. `defineTool({ name, description, tags, input: zodSchema, run })`.
+2. `defineTool({ name, description, tags, effect, input: zodSchema, run })`; add `scopes` if it reads personal data and `outbound` if it sends text to the web.
 3. Any agent whose `toolTags` (in [`packages/llm/src/agents.ts`](packages/llm/src/agents.ts)) overlaps your `tags` will see it automatically.
 4. The Zod schema is auto-converted to JSON Schema by `zodToJsonSchema` in [`tool-registry.ts`](packages/llm/src/tool-registry.ts). Subset is limited — add a case if you need a type that's missing (e.g. `ZodTuple`).
 
@@ -131,7 +164,8 @@ on `Pipeline` and call it.
   - The next process starts when a turn begins, so it is usually ready for the next message (startup takes ~5 s).
   - Keep per-turn data in `context`, not `system`; a changed system prompt discards the pre-started process.
   - Agent routing is skipped (it would need a second CLI process per turn).
-- Long-term memory still needs AWS credentials (Cohere embeddings) whichever provider is chosen.
+- Memory is [`local-store.ts`](packages/memory/src/local-store.ts) by default: a JSON file plus a local embedding model. `FRIDAY_MEMORY=postgres` uses pgvector and AWS.
+- `webSearch` on a provider is its own search; `TAVILY_API_KEY` replaces it.
 
 ### Change the Claude model
 - `CLAUDE_CLI_MODEL`, `ANTHROPIC_MODEL` and `OPENAI_MODEL` set the model for those providers. For Bedrock:
@@ -151,7 +185,7 @@ and render `<Scene />` where `<Hologram controller={controller} />` is.
 The Three.js files in [`apps/renderer/src/scene/`](apps/renderer/src/scene) (Core/Particles/Rings/Stars + shaders) are intentionally preserved.
 
 ### Switch to ElevenLabs TTS
-- In `apps/renderer/.env`: `VITE_TTS_MODE=server`
+- In `apps/renderer/.env`: `VITE_TTS_MODE` must not be `browser`; `SARVAM_API_KEY` must be empty
 - In `.env`: set `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`, ensure `FRIDAY_DISABLE_TTS=false`.
 
 ---
@@ -288,7 +322,7 @@ Critical paths to test manually after any pipeline change:
 - [`packages/shared/src/events.ts`](packages/shared/src/events.ts) — WS protocol types
 - [`packages/shared/src/logger.ts`](packages/shared/src/logger.ts) — pino factory
 - [`packages/stt/src/deepgram-client.ts`](packages/stt/src/deepgram-client.ts) — `DeepgramSession`
-- [`packages/tools/src/index.ts`](packages/tools/src/index.ts) — `buildToolRegistry`, the one place all tools register
+- [`packages/tools/src/index.ts`](packages/tools/src/index.ts) — `buildFridayTools`, the one place all tools register
 - [`packages/tts/src/elevenlabs-client.ts`](packages/tts/src/elevenlabs-client.ts) — `ElevenLabsTTSSession`
 
 ---

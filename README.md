@@ -1,6 +1,6 @@
 # Project Friday
 
-> A realtime, browser-based AI assistant. Wake word → streaming speech-to-text → multi-agent Claude reasoning with tool use → speech-to-speech response. Persistent long-term memory backed by pgvector.
+> A realtime, browser-based personal assistant that looks things up, remembers, reminds and drafts, but never acts on your behalf and never reads anything personal without your click.
 
 Friday is a small, opinionated platform for building a voice-first assistant on top of **AWS Bedrock Claude** + **Deepgram** + your browser's microphone and speakers. Open `http://localhost:5174`, press **Space**, talk. The orb reacts; Friday listens, thinks, runs tools, and replies.
 
@@ -32,13 +32,47 @@ Friday is a small, opinionated platform for building a voice-first assistant on 
 
 ## What you get
 
-- **Voice in, voice out** — Deepgram for streaming STT; the OS's built-in `speechSynthesis` (or optionally ElevenLabs) for TTS.
+- **Voice in, voice out** — Sarvam for listening and speaking over streaming WebSockets, or Deepgram for STT with the OS's built-in `speechSynthesis` (optionally ElevenLabs) for TTS.
 - **Multi-agent orchestration** — a fast Haiku-style router classifies each request and dispatches to one of five agent specialisations (orchestrator / intelligence / memory / voice / ui), each with its own system prompt, temperature and tool subset. All backed by the same Bedrock-hosted Claude.
 - **Native tool use** — Claude can call local functions (system info, math, HTTP fetch, UI cards, memory read/write) via the Anthropic SDK's tool API.
-- **Persistent semantic memory** — every turn is summarised into facts and embedded with Cohere Multilingual v3 via Bedrock; relevant facts are surfaced into Claude's context on subsequent turns.
+- **Persistent memory** — facts worth keeping are saved on this computer and found again by meaning, once you allow it.
 - **Real interruption** — start speaking while Friday is talking and the LLM stream, the speech synth and the audio playback all stop within milliseconds.
+- **Live activity**: while Friday works, a small always-on-top window (Chrome and Edge) lists each step with its input, result and time, then closes itself. Elsewhere it is a pop-up in the page.
+- **"?"** lists what Friday can do, with examples to click.
 - **An interactive hologram**: drag it to spin, click it to talk or stop. It moves with your microphone and with each word Friday speaks, changes colour by state (blue listening, amber thinking and speaking, red on error), and shows running tools. Drawn on a 2D canvas that lowers its own detail if frames run long. The original Three.js scene is still in the repo.
-- **Hard requirements only on what matters** — AWS + Deepgram. Everything else (ElevenLabs, Picovoice, custom voices) is optional and degrades gracefully.
+- **Few requirements** — an LLM provider and a Sarvam or Deepgram key. Everything else is optional.
+
+---
+
+## Your data and permissions
+
+Friday asks on screen before it reads anything personal: memory, email, calendar, files, code, screen or meeting notes. Each is asked for separately.
+
+- **Only a click counts.** Nothing said, typed or decided by the model can give a permission. No answer within 60 seconds is a no.
+- **A yes ends 24 hours after the click**, however often it is used. The check compares two timestamps in code ([`permission-gate.ts`](packages/tools/src/permission-gate.ts)); it takes no noticeable time.
+- **It ends completely.** Cached files are dropped, and earlier answers made from that data are hidden from the model.
+- **The shield icon** shows what is allowed and for how long, with a button to lock it now.
+- **Read-only.** A tool that would send, buy, change or delete something outside Friday cannot be registered.
+- **Web requests are checked.** After reading personal data, Friday shows you the exact text before it goes into a web search or address.
+
+What Friday reads is sent to the LLM provider you chose, because that is what answers you. Your own reminders, watched pages and practice scores are Friday's notes and need no permission. They are stored unencrypted in `.data/`, with memory and meeting notes, and are ignored by git.
+
+## What it can do
+
+| Ability | Needs |
+|---|---|
+| Memory on this computer | Nothing. Downloads a language model (about 130 MB) once |
+| Web search, research with sources, news, weather | Nothing. `TAVILY_API_KEY` makes search faster; `FRIDAY_CITY` for your weather |
+| Hands-free: say "Friday, …", then keep talking | The ear button. Downloads a speech model (about 40 MB) once. The name is recognised on your computer |
+| Reminders, timers, watched pages, daily briefing | Friday open in a browser tab |
+| Files (PDF, Word, PowerPoint, text) | `FRIDAY_FOLDERS` |
+| Code projects | `FRIDAY_PROJECTS` |
+| Calendar | `CALENDAR_ICS_URLS` |
+| Email | `EMAIL_IMAP_HOST`, `EMAIL_USER`, `EMAIL_PASSWORD` |
+| Look at your screen | You pick the window each time |
+| Meeting notes | The people button. The sound goes to your speech provider |
+| Drafts to copy, quizzes and interview practice | Nothing |
+| Hindi and Hinglish | `SARVAM_LANGUAGE=auto` to speak it |
 
 ---
 
@@ -76,17 +110,14 @@ The browser holds **no API keys**. All third-party credentials live in the orche
 
 - Node ≥ 20.11
 - pnpm ≥ 9
-- PostgreSQL (local install **or** Docker Desktop — `docker-compose.yml` includes pgvector)
 - A modern Chromium/Firefox/Safari browser
 - A microphone
 
 **Steps**
 
 ```powershell
-# 1. Install deps + bring up Postgres + create schema
+# 1. Install
 pnpm install
-pnpm db:up        # docker compose up -d postgres
-pnpm migrate      # auto-creates the friday database + pgvector extension + tables
 
 # 2. Copy env templates and fill in keys
 Copy-Item .env.example .env
@@ -118,7 +149,7 @@ Open <http://localhost:5174>, grant microphone permission, and press **Space** (
 
 With `claude-subscription`, usage counts towards your plan's limits, and chats are not saved to your Claude Code history. It is meant for personal use on your own machine; anyone else running Friday needs their own login or an API key.
 
-Deepgram is needed for every option. Long-term memory needs AWS keys; without them Friday runs with memory off.
+Every option needs a Sarvam or a Deepgram key for speech. Memory is kept in a file on this computer. To use Postgres and AWS embeddings instead, set `FRIDAY_MEMORY=postgres` and run `pnpm db:up` and `pnpm migrate`.
 
 ---
 
@@ -126,17 +157,18 @@ Deepgram is needed for every option. Long-term memory needs AWS keys; without th
 
 | Service | Required? | What it costs | Env var(s) |
 |---|---|---|---|
-| **AWS Bedrock** (Claude + Cohere embeddings) | **Yes** | Pay-per-token. Sonnet 3: ~$3 / $15 per 1M input/output tokens. Cohere embeddings ~$0.10 / 1M tokens. | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` |
-| **Deepgram** (streaming STT) | **Yes** | $200 free credit on signup, then ~$0.0043/min of audio for Nova 2. | `DEEPGRAM_API_KEY` |
+| **AWS Bedrock** (Claude + Cohere embeddings) | Only for `bedrock` or `FRIDAY_MEMORY=postgres` | Pay-per-token. Sonnet 3: ~$3 / $15 per 1M input/output tokens. Cohere embeddings ~$0.10 / 1M tokens. | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` |
+| **Sarvam** (streaming STT + TTS) | This or Deepgram | ₹0.49 per minute heard, ₹2 per 1,000 characters spoken, plus GST. ₹100 free credit on signup. | `SARVAM_API_KEY` |
+| **Deepgram** (streaming STT) | This or Sarvam | $200 free credit on signup, then ~$0.0043/min of audio for Nova 2. | `DEEPGRAM_API_KEY` |
 | **ElevenLabs** (premium TTS) | Optional | Free tier = 10k chars/month. Premium plans from $5/month. | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` |
 | **Picovoice Porcupine** (wake word) | Optional | Free for personal use. | `VITE_PICOVOICE_ACCESS_KEY` (renderer env) |
 
 > **Bedrock model access**: before first use, open the AWS Bedrock console → **Model access** in your chosen `AWS_REGION` and request access to `anthropic.claude-3-sonnet-20240229-v1:0` and `cohere.embed-multilingual-v3`. Approval is usually instant.
 
 **Want it fully free?**
-- Skip ElevenLabs → leave `VITE_TTS_MODE=browser` (default). The OS's `speechSynthesis` does TTS locally.
+- Skip Sarvam's voice and ElevenLabs → set `FRIDAY_DISABLE_TTS=true`. The OS's `speechSynthesis` does TTS locally.
 - Skip Picovoice → leave the access key empty. Press **Space** or click **Talk** instead of saying "Jarvis".
-- AWS Bedrock and Deepgram are the only true costs. Both have generous free credit at signup.
+- The LLM provider and the speech service are the only true costs.
 
 ---
 
@@ -245,13 +277,18 @@ All server-side env vars live in `.env` (repo root). Browser-exposed vars live i
 | `BEDROCK_MODEL_ID` | `anthropic.claude-3-sonnet-20240229-v1:0` | Claude model used by every agent. |
 | `BEDROCK_EMBEDDING_MODEL_ID` | `cohere.embed-multilingual-v3` | 1024-dim embeddings for memory. |
 | `FRIDAY_MAX_TOKENS` | `4096` | Per-turn output cap. |
-| `DEEPGRAM_API_KEY` | _required_ | Streaming STT. |
+| `SARVAM_API_KEY` | _optional_ | When set, Sarvam does the listening and the speaking. |
+| `SARVAM_LANGUAGE` | `en-IN` | Language you speak: `en-IN`, `hi-IN`, ... or `auto` to detect it. |
+| `SARVAM_VOICE` | `aparna_en_companion` | [Voice list](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/voices). |
+| `SARVAM_STT_MODEL` | `saaras:v4` | |
+| `SARVAM_TTS_MODEL` | `bulbul:v4-flash` | |
+| `DEEPGRAM_API_KEY` | _required without Sarvam_ | Streaming STT. |
 | `DEEPGRAM_MODEL` | `nova-2` | |
 | `DEEPGRAM_LANGUAGE` | `en-US` | |
 | `ELEVENLABS_API_KEY` | _optional_ | Set to enable server-rendered TTS. Leave blank for text-only / browser TTS. |
 | `ELEVENLABS_VOICE_ID` | `21m00Tcm4TlvDq8ikWAM` | Default "Rachel" voice. |
 | `ELEVENLABS_MODEL` | `eleven_turbo_v2_5` | |
-| `FRIDAY_DISABLE_TTS` | `false` | Force-disable server TTS even if the key is set. |
+| `FRIDAY_DISABLE_TTS` | `false` | `true` keeps the browser's voice even if Sarvam or ElevenLabs has a key. |
 | `DATABASE_URL` | `postgres://postgres:1212@localhost:5432/friday` | Memory store. |
 | `PGVECTOR_DIM` | `1024` | Must match the embedding model's dimension. |
 | `ORCHESTRATOR_HOST` | `127.0.0.1` | WS bind address. |
@@ -263,7 +300,7 @@ All server-side env vars live in `.env` (repo root). Browser-exposed vars live i
 | Variable | Default | Purpose |
 |---|---|---|
 | `VITE_ORCHESTRATOR_URL` | `ws://127.0.0.1:8787` | WebSocket URL the renderer connects to. Set to `wss://...` for production. |
-| `VITE_TTS_MODE` | `browser` | `browser` = free `speechSynthesis`; `server` = play ElevenLabs PCM frames from the orchestrator. |
+| `VITE_TTS_MODE` | _empty_ | Empty = use the server's voice when it has one. `browser` = always the free `speechSynthesis`. |
 | `VITE_TTS_VOICE` | _optional_ | Specific OS voice URI. Discover via DevTools: `speechSynthesis.getVoices()`. |
 | `VITE_PICOVOICE_ACCESS_KEY` | _optional_ | Enables hands-free wake word. Empty = manual triggers only. |
 | `VITE_PORCUPINE_KEYWORD` | `jarvis` | Any of Picovoice's built-ins: `jarvis`, `computer`, `alexa`, `hey google`, etc. |
@@ -394,21 +431,26 @@ Tested in [`apps/orchestrator/src/interruption.test.ts`](apps/orchestrator/src/i
 
 ## TTS modes
 
-Two modes, switched via `VITE_TTS_MODE` in `apps/renderer/.env`:
+Friday uses the server's voice when a key for one is set, and the browser's voice otherwise. If the server's voice fails, the browser speaks that reply instead.
 
-**`browser` (default, free)**
+**Sarvam (needs `SARVAM_API_KEY`)**
+- The connection opens while you are still talking, so it adds no delay to the reply.
+- Each finished sentence is sent as Claude writes it, and the audio plays as it arrives.
+- `pnpm check:voice` tests the key and prints the delays on your connection.
+
+**Browser (free)**
 - Uses `window.speechSynthesis` directly in the browser.
 - Sentence-aware buffering: as soon as Claude emits a complete sentence (`.`, `!`, `?`, `:`, `\n`), it's queued to the synthesizer. Playback starts within ~50 ms of the first sentence.
 - Voice quality depends on the OS. Windows 11 has "Natural" voices (Aria, Eric, Jenny) — install them via *Settings → Time & language → Speech*. macOS and Linux have decent built-ins.
 - Set `VITE_TTS_VOICE` to a `voiceURI` from `speechSynthesis.getVoices()` to pick a specific one.
 
-**`server` (paid, premium quality)**
+**ElevenLabs (paid)**
 - Orchestrator opens a streaming WebSocket to ElevenLabs.
 - PCM (24 kHz, mono, Int16) frames stream back; renderer plays them gaplessly via Web Audio scheduling.
 - Sub-300 ms first-byte latency with the `eleven_turbo_v2_5` model.
 - Requires `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID`.
 
-If `ELEVENLABS_API_KEY` is empty OR `FRIDAY_DISABLE_TTS=true`, the orchestrator silently runs text-only and the renderer falls back to browser TTS — no broken state.
+Set `FRIDAY_DISABLE_TTS=true` or `VITE_TTS_MODE=browser` to always use the browser's voice.
 
 ---
 
@@ -484,6 +526,7 @@ pnpm build
 | Symptom | Cause | Fix |
 |---|---|---|
 | `Reconnecting…` never goes away | Orchestrator isn't listening, or wrong `VITE_ORCHESTRATOR_URL`. | Check the orchestrator's terminal for `ws server listening`. Open DevTools → Console; the WS client logs `[ws] connecting to ...`. |
+| Friday uses the browser's voice although Sarvam has a key | `FRIDAY_DISABLE_TTS=true`, or Sarvam refused the key or ran out of credit. | Read the `voice:` and `speech failed` lines in the terminal, then run `pnpm check:voice`. |
 | `payment_required` in TTS logs | ElevenLabs quota exhausted. | Set `FRIDAY_DISABLE_TTS=true` or switch to `VITE_TTS_MODE=browser`. |
 | `password authentication failed for user "friday"` on migrate | Default `DATABASE_URL` doesn't match your Postgres. | Edit `DATABASE_URL` in `.env` to match (e.g. `postgres://postgres:yourpass@localhost:5432/friday`). |
 | `database "friday" does not exist` | First-run migration not done. | `pnpm migrate` (it auto-creates the DB). |
@@ -506,8 +549,8 @@ pnpm build
 | Browser | React 18, Vite, zustand |
 | LLM | AWS Bedrock — `anthropic.claude-3-sonnet-20240229-v1:0` via `@anthropic-ai/bedrock-sdk` |
 | Embeddings | AWS Bedrock — `cohere.embed-multilingual-v3` |
-| STT | Deepgram Nova 2 (streaming) |
-| TTS | `speechSynthesis` (default) or ElevenLabs (streaming WS) |
+| STT | Sarvam Saaras v4 or Deepgram Nova 2 (streaming WS) |
+| TTS | Sarvam Bulbul v4 Flash or ElevenLabs (streaming WS), or `speechSynthesis` |
 | Wake word | Picovoice Porcupine (WASM, optional) |
 | Memory | PostgreSQL 16 + `pgvector` |
 | Audio I/O | Web Audio API + AudioWorklet (browser-side) |

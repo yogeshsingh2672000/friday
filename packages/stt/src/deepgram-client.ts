@@ -1,5 +1,6 @@
 import { createClient, LiveTranscriptionEvents, type ListenLiveClient } from '@deepgram/sdk';
 import { getLogger, type CancellationToken, type TranscriptSegment } from '@friday/shared';
+import type { STTEvent, STTListener, STTSession } from './session.js';
 
 const log = getLogger('stt:deepgram');
 
@@ -19,24 +20,13 @@ export interface DeepgramStreamOptions {
   vadEvents?: boolean;
 }
 
-export type STTEvent =
-  | { type: 'open' }
-  | { type: 'transcript'; segment: TranscriptSegment }
-  | { type: 'utterance_end'; lastWordEndMs: number }
-  | { type: 'speech_started' }
-  | { type: 'metadata'; data: unknown }
-  | { type: 'close'; code?: number; reason?: string }
-  | { type: 'error'; error: Error };
-
-export type STTListener = (ev: STTEvent) => void;
-
 /**
  * Deepgram streaming STT session. Holds an open live connection, accepts
  * Int16 PCM frames at `sampleRate`, and emits typed events. The session is
  * single-use: call `close()` and create a new instance for the next turn,
  * or hold one open across turns (Deepgram bills only for actual audio sent).
  */
-export class DeepgramSession {
+export class DeepgramSession implements STTSession {
   private readonly client: ReturnType<typeof createClient>;
   private live: ListenLiveClient | null = null;
   private listeners = new Set<STTListener>();

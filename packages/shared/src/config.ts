@@ -27,6 +27,13 @@ const schema = z.object({
   DEEPGRAM_MODEL: z.string().default('nova-2'),
   DEEPGRAM_LANGUAGE: z.string().default('en-US'),
 
+  // With a key, Sarvam does both listening and speaking.
+  SARVAM_API_KEY: z.string().default(''),
+  SARVAM_LANGUAGE: z.string().default('en-IN'),
+  SARVAM_STT_MODEL: z.string().default('saaras:v4'),
+  SARVAM_TTS_MODEL: z.string().default('bulbul:v4-flash'),
+  SARVAM_VOICE: z.string().default('aparna_en_companion'),
+
   ELEVENLABS_API_KEY: z.string().default(''),
   ELEVENLABS_VOICE_ID: z.string().default('21m00Tcm4TlvDq8ikWAM'),
   ELEVENLABS_MODEL: z.string().default('eleven_turbo_v2_5'),
@@ -36,6 +43,22 @@ const schema = z.object({
     .union([z.boolean(), z.string()])
     .default(false)
     .transform((v) => (typeof v === 'string' ? v.toLowerCase() === 'true' : v)),
+
+  // Where Friday keeps its own notes; empty means `.data` in this project.
+  FRIDAY_DATA_DIR: z.string().default(''),
+  FRIDAY_MEMORY: z.enum(['local', 'postgres']).default('local'),
+  // Web pages allowed to talk to the orchestrator, separated by commas.
+  FRIDAY_ALLOWED_ORIGINS: z.string().default('http://localhost:5174,http://127.0.0.1:5174'),
+  FRIDAY_CITY: z.string().default(''),
+  // Folders separated by semicolons.
+  FRIDAY_FOLDERS: z.string().default(''),
+  FRIDAY_PROJECTS: z.string().default(''),
+  CALENDAR_ICS_URLS: z.string().default(''),
+  EMAIL_IMAP_HOST: z.string().default(''),
+  EMAIL_IMAP_PORT: z.coerce.number().int().positive().default(993),
+  EMAIL_USER: z.string().default(''),
+  EMAIL_PASSWORD: z.string().default(''),
+  TAVILY_API_KEY: z.string().default(''),
 
   PICOVOICE_ACCESS_KEY: z.string().default(''),
   PORCUPINE_KEYWORD: z.string().default('jarvis'),

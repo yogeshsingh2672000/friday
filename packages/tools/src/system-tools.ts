@@ -7,6 +7,7 @@ export function buildSystemTools(): AnyToolDefinition[] {
       name: 'get_current_time',
       description: 'Get the current local date and time.',
       tags: ['system', 'time'],
+      effect: 'read',
       input: z.object({
         timezone: z
           .string()
@@ -32,6 +33,7 @@ export function buildSystemTools(): AnyToolDefinition[] {
       name: 'compute',
       description: 'Evaluate a safe arithmetic expression. Supports + - * / % ** and parentheses, plus Math.* functions.',
       tags: ['system', 'compute'],
+      effect: 'read',
       input: z.object({
         expression: z.string().describe('e.g. "(12 * 7) + Math.sqrt(81)"'),
       }),
@@ -42,6 +44,7 @@ export function buildSystemTools(): AnyToolDefinition[] {
       name: 'system_info',
       description: 'Report basic host system information (platform, cpus, memory).',
       tags: ['system'],
+      effect: 'read',
       input: z.object({}).strict(),
       run: async () => {
         const os = await import('node:os');

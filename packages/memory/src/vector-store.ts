@@ -3,6 +3,7 @@ import { toSql as vectorToSql } from 'pgvector/pg';
 import { getLogger, type MemoryRecord } from '@friday/shared';
 import { getPool, query } from './postgres.js';
 import type { EmbeddingProvider } from './embeddings.js';
+import type { MemoryStore, SaveInput, SearchHit, SearchOptions } from './store.js';
 
 const log = getLogger('memory:vec');
 
@@ -10,24 +11,7 @@ export interface StoreOptions {
   embedder: EmbeddingProvider;
 }
 
-export interface SaveInput {
-  sessionId: string;
-  text: string;
-  metadata?: Record<string, unknown>;
-}
-
-export interface SearchOptions {
-  sessionId?: string;
-  limit?: number;
-  /** Cosine distance threshold (0..2). Lower = stricter. */
-  threshold?: number;
-}
-
-export interface SearchHit extends MemoryRecord {
-  score: number;
-}
-
-export class VectorStore {
+export class VectorStore implements MemoryStore {
   constructor(private readonly opts: StoreOptions) {}
 
   async save(input: SaveInput): Promise<MemoryRecord> {
@@ -103,7 +87,7 @@ export class VectorStore {
     return res.rowCount ?? 0;
   }
 
-  async list(sessionId: string, limit = 50): Promise<MemoryRecord[]> {
+  async list(limit = 50): Promise<MemoryRecord[]> {
     const res = await query<{
       id: string;
       session_id: string;
@@ -114,10 +98,9 @@ export class VectorStore {
       `SELECT id, session_id, text, metadata,
               EXTRACT(EPOCH FROM created_at) * 1000 AS created_at_ms
          FROM memories
-        WHERE session_id = $1
         ORDER BY created_at DESC
-        LIMIT $2`,
-      [sessionId, limit],
+        LIMIT $1`,
+      [limit],
     );
     return res.rows.map((r) => ({
       id: r.id,

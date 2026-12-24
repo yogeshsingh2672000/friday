@@ -8,6 +8,11 @@ import { Conversation } from './ui/Conversation';
 import { Caption } from './ui/Caption';
 import { Dock } from './ui/Dock';
 import { CommandPalette } from './ui/CommandPalette';
+import { ActivityWindow } from './ui/ActivityWindow';
+import { Alerts } from './ui/Alerts';
+import { MeetingBar } from './ui/Meeting';
+import { PermissionPrompt } from './ui/PermissionPrompt';
+import { Reader } from './ui/Reader';
 import { Icon } from './ui/icons';
 import { Controller } from './lib/controller';
 import { useFridayStore, useMode } from './lib/state-store';
@@ -44,15 +49,16 @@ export function App() {
         (import.meta.env.VITE_PICOVOICE_ACCESS_KEY as string | undefined) ?? '';
       const keyword =
         (import.meta.env.VITE_PORCUPINE_KEYWORD as string | undefined) ?? 'jarvis';
-      const ttsMode = ((import.meta.env.VITE_TTS_MODE as string | undefined) ?? 'browser') as
+      const ttsMode = ((import.meta.env.VITE_TTS_MODE as string | undefined) || undefined) as
         | 'browser'
-        | 'server';
+        | 'server'
+        | undefined;
       const ttsVoiceURI = (import.meta.env.VITE_TTS_VOICE as string | undefined) ?? undefined;
 
       console.log(
         '[bootstrap] orchestrator URL =', orchestratorUrl,
         '| wake key set:', !!accessKey,
-        '| tts mode:', ttsMode,
+        '| tts mode:', ttsMode ?? 'follow the server',
       );
       const ctrl = new Controller({ orchestratorUrl, accessKey, keyword, ttsMode, ttsVoiceURI });
       current = ctrl;
@@ -102,7 +108,12 @@ export function App() {
         patch({ paletteOpen: !useFridayStore.getState().paletteOpen });
         return;
       }
-      if (useFridayStore.getState().paletteOpen) return;
+      const open = useFridayStore.getState();
+      if (open.paletteOpen || open.openCard) return;
+      if (e.key === 'Escape' && open.popup) {
+        patch({ popup: null });
+        return;
+      }
       if (e.key === 'Escape') {
         controller.interrupt();
         return;
@@ -116,6 +127,8 @@ export function App() {
         e.preventDefault();
         if (useFridayStore.getState().phase === 'transcribing') controller.finishTalking();
         else controller.talk();
+      } else if (e.key === '?') {
+        patch({ popup: open.popup === 'help' ? null : 'help' });
       } else if (e.key === '/') {
         e.preventDefault();
         document.getElementById('ask')?.focus();
@@ -127,7 +140,7 @@ export function App() {
 
   return (
     <div className="hud" data-booting={booting} data-conversation={showConversation}>
-      <TopBar />
+      <TopBar controller={controller} />
       <aside className="left">
         <SystemPanel />
         <LinkPanel />
@@ -155,7 +168,12 @@ export function App() {
           </button>
         </div>
       )}
+      <MeetingBar controller={controller} />
+      <Alerts controller={controller} />
+      <PermissionPrompt controller={controller} />
+      <Reader />
       <CommandPalette controller={controller} />
+      <ActivityWindow controller={controller} />
     </div>
   );
 }

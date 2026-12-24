@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { AnthropicToolDescriptor, ToolContext, ToolRegistry } from './tool-registry.js';
-import { stringifyToolOutput } from './provider.js';
+import { ImageOutput, stringifyToolOutput } from './provider.js';
 
 export interface ToolSession {
   readonly key: string;
@@ -122,5 +122,14 @@ export class ToolMcpServer {
 }
 
 function toolResult(output: unknown, isError: boolean) {
+  if (output instanceof ImageOutput) {
+    return {
+      content: [
+        { type: 'text', text: output.note },
+        { type: 'image', data: output.data, mimeType: output.mediaType },
+      ],
+      isError,
+    };
+  }
   return { content: [{ type: 'text', text: stringifyToolOutput(output) }], isError };
 }

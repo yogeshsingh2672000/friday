@@ -44,6 +44,12 @@ export interface CompleteOptions {
   signal?: AbortSignal;
 }
 
+export interface WebResult {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
 export interface LLMProvider {
   readonly name: string;
   readonly model: string;
@@ -53,6 +59,8 @@ export interface LLMProvider {
   run(opts: StreamRunOptions): AsyncGenerator<StreamEvent, void, void>;
   /** One-shot text completion without tools. */
   complete(opts: CompleteOptions): Promise<string>;
+  /** Search the web with the provider's own search, when it has one. */
+  webSearch?(query: string, signal?: AbortSignal): Promise<WebResult[]>;
   /** Prepare for an upcoming `run` with the same system prompt and tools. */
   warm?(opts: { system: string; tools: AnthropicToolDescriptor[] }): Promise<void>;
   close?(): Promise<void>;
@@ -97,6 +105,29 @@ export function joinSystem(system?: string, context?: string): string | undefine
   return [system, context].filter((s) => s && s.trim().length > 0).join('\n\n---\n\n') || undefined;
 }
 
+/** A picture returned by a tool, for the model to look at. */
+export class ImageOutput {
+  constructor(
+    readonly data: string,
+    readonly mediaType: 'image/jpeg' | 'image/png',
+    readonly note: string,
+  ) {}
+
+  /** Keeps the picture itself out of logs, previews and text-only paths. */
+  toJSON(): string {
+    return this.note;
+  }
+}
+
+/** A tool result as Messages API / MCP-neutral content. */
+export function toolContent(out: unknown): string | Anthropic.ToolResultBlockParam['content'] {
+  if (!(out instanceof ImageOutput)) return stringifyToolOutput(out);
+  return [
+    { type: 'text', text: out.note },
+    { type: 'image', source: { type: 'base64', media_type: out.mediaType, data: out.data } },
+  ];
+}
+
 export function stringifyToolOutput(out: unknown): string {
   if (typeof out === 'string') return out;
   try {
@@ -104,4 +135,18 @@ export function stringifyToolOutput(out: unknown): string {
   } catch {
     return String(out);
   }
+}
+
+export const SEARCH_PROMPT = `Search the web, then reply with only a JSON array of the 5 to 8 most useful results:
+[{"title": "...", "url": "https://...", "snippet": "the relevant facts from that page in 1-3 sentences, with dates and numbers"}]
+Use only pages that the search returned. No other text.
+
+Search for: `;
+
+export function parseSearchResults(text: string): WebResult[] {
+  const json = /\[[\s\S]*\]/.exec(text)?.[0];
+  if (!json) throw new Error('The search returned nothing usable.');
+  return (JSON.parse(json) as WebResult[])
+    .filter((r) => /^https?:\/\//.test(r?.url))
+    .map((r) => ({ title: String(r.title ?? ''), url: r.url, snippet: String(r.snippet ?? '') }));
 }
