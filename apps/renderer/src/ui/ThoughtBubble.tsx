@@ -5,8 +5,7 @@ import { useFridayStore, useMode } from '../lib/state-store';
 import { Icon } from './icons';
 
 /** How long the finished bubble stays, so the end can be read. */
-const LINGER_MS = 4000;
-const LINGER_ERROR_MS = 8000;
+const LINGER_MS = 3000;
 
 /** Friday's current step, beside the ball. A click opens every step of the turn. */
 export function ThoughtBubble() {
@@ -21,7 +20,8 @@ export function ThoughtBubble() {
 
   const startedAt = activity?.startedAt;
   const ended = activity ? activity.endedAt !== null : true;
-  const failed = mode === 'error' || mode === 'offline';
+  // Judged by the last step: the error itself may already have been dismissed.
+  const failed = mode === 'offline' || activity?.steps.at(-1)?.status === 'failed';
 
   useEffect(() => {
     if (startedAt !== undefined) setGone(false);
@@ -34,10 +34,15 @@ export function ThoughtBubble() {
   }, [ended]);
 
   useEffect(() => {
-    if (!ended || open || hovered) return;
-    const timer = setTimeout(() => setGone(true), failed ? LINGER_ERROR_MS : LINGER_MS);
+    // Only an open list with the mouse on it is still being read.
+    if (!ended || (open && hovered)) return;
+    const timer = setTimeout(() => {
+      setGone(true);
+      setOpen(false);
+      setHovered(false);
+    }, LINGER_MS);
     return () => clearTimeout(timer);
-  }, [ended, open, hovered, failed, startedAt]);
+  }, [ended, open, hovered, startedAt]);
 
   useEffect(() => {
     if (!open || !ended) return;
@@ -77,7 +82,7 @@ export function ThoughtBubble() {
     <div
       className="bubble"
       data-open={open}
-      data-gone={gone && !open}
+      data-gone={gone}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
